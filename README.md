@@ -104,8 +104,19 @@ The **web** app is a Next.js + Tailwind CSS dashboard for exploring resource usa
 - **Global Search (`Cmd+K` / `Ctrl+K`)**: Quick-search overlay for jumping to any panel, page or contract function from anywhere in the app.
 - **Custom Endpoints**: `/settings` stores a self-hosted Soroban RPC and indexer URL in LocalStorage, with a connection test for each.
 - **Off-Thread WASM Decoding**: Uploaded bytecode is decoded and validated in a dedicated Web Worker, so large contracts never freeze the UI.
+- **Diagnostics Footer**: Every page shows the running version, build commit, selected network and API base URL, with a "Copy diagnostics" action for bug reports.
 
 See [docs/FRONTEND_FEATURES.md](docs/FRONTEND_FEATURES.md) for details.
+
+### Environment Variables
+Copy [`web/.env.example`](web/.env.example) to `web/.env.local` and adjust as needed. All variables are optional:
+
+| Variable | Purpose | Default |
+|---|---|---|
+| `NEXT_PUBLIC_API_URL` | Base URL of the SoroScope analyzer backend | `http://localhost:8080` |
+| `NEXT_PUBLIC_APP_VERSION` | Version shown in the diagnostics footer | `version` from `web/package.json` |
+| `NEXT_PUBLIC_BUILD_COMMIT` | Commit shown in the diagnostics footer | `GITHUB_SHA` in CI, else `git rev-parse --short HEAD` |
+| `NEXT_PUBLIC_BUILD_TIME` | Build timestamp in the copied diagnostics | Build time |
 
 ### Install Dependencies
 ```bash
