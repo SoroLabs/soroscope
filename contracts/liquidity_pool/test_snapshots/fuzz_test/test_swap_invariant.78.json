@@ -59,7 +59,7 @@
                 {
                   "i128": {
                     "hi": 0,
-                    "lo": 507729051627757080
+                    "lo": 627205177239627356
                   }
                 }
               ]
@@ -84,7 +84,7 @@
                 {
                   "i128": {
                     "hi": 0,
-                    "lo": 221103899991312112
+                    "lo": 623842103034206117
                   }
                 }
               ]
@@ -109,13 +109,13 @@
                 {
                   "i128": {
                     "hi": 0,
-                    "lo": 507729051627757080
+                    "lo": 627205177239627356
                   }
                 },
                 {
                   "i128": {
                     "hi": 0,
-                    "lo": 221103899991312112
+                    "lo": 623842103034206117
                   }
                 }
               ]
@@ -137,7 +137,7 @@
                     {
                       "i128": {
                         "hi": 0,
-                        "lo": 507729051627757080
+                        "lo": 627205177239627356
                       }
                     }
                   ]
@@ -160,7 +160,7 @@
                     {
                       "i128": {
                         "hi": 0,
-                        "lo": 221103899991312112
+                        "lo": 623842103034206117
                       }
                     }
                   ]
@@ -526,8 +526,53 @@
                 "val": {
                   "i128": {
                     "hi": 0,
-                    "lo": 335053538190223183
+                    "lo": 625208619282841627
                   }
+                }
+              }
+            },
+            "ext": "v0"
+          },
+          4095
+        ]
+      ],
+      [
+        {
+          "contract_data": {
+            "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAITA4",
+            "key": {
+              "vec": [
+                {
+                  "symbol": "DepositLedger"
+                },
+                {
+                  "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK3IM"
+                }
+              ]
+            },
+            "durability": "persistent"
+          }
+        },
+        [
+          {
+            "last_modified_ledger_seq": 0,
+            "data": {
+              "contract_data": {
+                "ext": "v0",
+                "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAITA4",
+                "key": {
+                  "vec": [
+                    {
+                      "symbol": "DepositLedger"
+                    },
+                    {
+                      "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK3IM"
+                    }
+                  ]
+                },
+                "durability": "persistent",
+                "val": {
+                  "u32": 0
                 }
               }
             },
@@ -585,6 +630,30 @@
                               "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM"
                             }
                           ]
+                        }
+                      },
+                      {
+                        "key": {
+                          "vec": [
+                            {
+                              "symbol": "AutoUnpauseDelay"
+                            }
+                          ]
+                        },
+                        "val": {
+                          "u64": 86400
+                        }
+                      },
+                      {
+                        "key": {
+                          "vec": [
+                            {
+                              "symbol": "Guardians"
+                            }
+                          ]
+                        },
+                        "val": {
+                          "vec": []
                         }
                       },
                       {
@@ -650,7 +719,7 @@
                               "val": {
                                 "i128": {
                                   "hi": 0,
-                                  "lo": 507729051627757080
+                                  "lo": 627205177239627356
                                 }
                               }
                             },
@@ -661,7 +730,7 @@
                               "val": {
                                 "i128": {
                                   "hi": 0,
-                                  "lo": 221103899991312112
+                                  "lo": 623842103034206117
                                 }
                               }
                             },
@@ -688,7 +757,7 @@
                               "val": {
                                 "i128": {
                                   "hi": 0,
-                                  "lo": 335053538190223183
+                                  "lo": 625208619282841627
                                 }
                               }
                             }
@@ -794,7 +863,7 @@
                       "val": {
                         "i128": {
                           "hi": 0,
-                          "lo": 507729051627757080
+                          "lo": 627205177239627356
                         }
                       }
                     },
@@ -1125,7 +1194,7 @@
                       "val": {
                         "i128": {
                           "hi": 0,
-                          "lo": 221103899991312112
+                          "lo": 623842103034206117
                         }
                       }
                     },
