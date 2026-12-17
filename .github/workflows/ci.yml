@@ -239,6 +239,9 @@ jobs:
   frontend:
     name: Frontend Check
     runs-on: ubuntu-latest
+    env:
+      # Public env required by web/next.config.js validation (#1600).
+      NEXT_PUBLIC_API_URL: http://localhost:8080
     defaults:
       run:
         working-directory: ./web
@@ -263,6 +266,9 @@ jobs:
   e2e:
     name: E.E. Tests
     runs-on: ubuntu-latest
+    env:
+      # Public env required by web/next.config.js validation (#1600).
+      NEXT_PUBLIC_API_URL: http://localhost:8080
     defaults:
       run:
         working-directory: ./web

@@ -10,6 +10,7 @@ import { GlobalSearchModal } from "../components/GlobalSearchModal";
 import { KeyboardShortcutsModal } from "../components/KeyboardShortcutsModal";
 import { OfflineBanner } from "../components/OfflineBanner";
 import { ToastHost } from "../components/Toast";
+import { initObservability } from "../lib/observability";
 import { useEffect } from "react";
 
 const inter = Inter({
@@ -38,6 +39,11 @@ export default function App({ Component, pageProps }: AppProps) {
           console.warn("Service worker registration failed:", error);
         });
     }
+  }, []);
+
+  // Opt-in web vitals + client error reporting (issue #1602).
+  useEffect(() => {
+    return initObservability({ env: process.env as Record<string, string | undefined> });
   }, []);
 
   return (
