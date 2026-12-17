@@ -9,9 +9,12 @@
 Building on Soroban requires careful resource management. SoroScope provides a "Nutrition Label" for your smart contracts, helping you optimize for lower fees and higher performance before you deploy to Mainnet.
 
 ## 🧱 Monorepo Structure
-- `/core`: Rust-based CLI for simulating and profiling contracts.
+- `/core`: Rust-based CLI and API server for simulating and profiling contracts.
 - `/web`: Next.js + Tailwind CSS dashboard for visualizing resource heatmaps.
-- `/contracts`: Sample Soroban contracts used for benchmarking.
+- `/contracts`: Soroban contracts used for benchmarking and integration tests.
+- `/docs`: Architecture, API and integration documentation.
+- `/scripts`: Deployment helpers.
+- `/tests`: Standalone engine integration tests.
 - `/.github/workflows`: CI/CD pipelines.
 
 ## ⚙️ Getting Started
