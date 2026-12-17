@@ -9,6 +9,21 @@ As a project in the **Stellar Wave Program**, we value collaboration, clear comm
 - [**Development & Setup**](./docs/development.md): Learn how to set up the monorepo and follow the project's coding standards.
 - [**How to Open a Pull Request**](./docs/pull-requests.md): Follow the step-by-step workflow for submitting code.
 - [**Reporting Issues**](./docs/issues.md): Report bugs or suggest new features.
+- [**Contract Security Checklist**](#contract-security-checklist): Review auth, arithmetic, reentrancy-like flows, storage, events, upgrades, and tests before opening a contract PR or requesting an audit.
+
+## Contract Security Checklist
+
+Any pull request that adds or changes Soroban contract code must be checked against the [Contract Security Checklist](#contract-security-checklist). Use the [security review issue template](./.github/ISSUE_TEMPLATE/contract-security-review.md) when requesting a security review or audit.
+
+At a minimum, confirm that:
+
+- Authorization is enforced on every state-changing entry point.
+- Arithmetic uses checked operations and handles overflow/underflow.
+- Reentrancy-like flows (cross-contract calls, token transfers) are ordered safely.
+- Storage keys, TTLs, and instance/persistent separation are intentional.
+- Events are emitted for important state transitions.
+- Upgrade paths preserve storage layout and access control.
+- Tests cover the happy path, failure paths, and authorization boundaries.
 
 ## Mobile Viewport Checklist
 

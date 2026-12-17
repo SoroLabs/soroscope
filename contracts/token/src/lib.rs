@@ -20,9 +20,6 @@ mod test_compliance;
 mod test_granular_pause;
 #[cfg(test)]
 mod test_multisig;
-// Legacy integration tests in test.rs are disabled pending cleanup.
-// #[cfg(test)]
-// mod test;
 
 pub use crate::contract::ClawbackEvent;
 pub use crate::contract::Token;
