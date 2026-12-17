@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { InvocationResult } from '../lib/sorobantypes';
 import { getEncryptedLocalStorage } from '../lib/encryptedStorage';
+import { computeVirtualWindow } from '../lib/virtualList';
 
 interface InvocationHistoryProps {
   onSelectResult: (result: InvocationResult) => void;
@@ -138,11 +139,13 @@ function TelemetryLogViewer() {
 
   const loadedLogs = filteredLogs.slice(0, visibleCount);
 
-  const startIndex = Math.max(0, Math.floor(scrollTop / LOG_ROW_HEIGHT) - LOG_OVERSCAN);
-  const endIndex = Math.min(
-    loadedLogs.length,
-    Math.ceil((scrollTop + LOG_VIEWPORT_HEIGHT) / LOG_ROW_HEIGHT) + LOG_OVERSCAN,
-  );
+  const { startIndex, endIndex } = computeVirtualWindow({
+    total: loadedLogs.length,
+    scrollTop,
+    viewportHeight: LOG_VIEWPORT_HEIGHT,
+    rowHeight: LOG_ROW_HEIGHT,
+    overscan: LOG_OVERSCAN,
+  });
   const virtualLogs = loadedLogs.slice(startIndex, endIndex);
 
   const handleScroll = useCallback((event: React.UIEvent<HTMLDivElement>) => {

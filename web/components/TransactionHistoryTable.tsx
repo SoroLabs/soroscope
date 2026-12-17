@@ -1,10 +1,11 @@
 'use client';
 
-import React, { useEffect, useMemo, useState, useCallback } from 'react';
+import React, { useEffect, useMemo, useState, useCallback, useRef } from 'react';
 import clsx from 'clsx';
 import { ExternalLink, Loader2, Download, Search, ArrowUp, ArrowDown, ArrowUpDown } from 'lucide-react';
 import type { TransactionRecord, TransactionStatus } from '../lib/sorobantypes';
 import { paginate } from '../lib/paginationUtils';
+import { computeVirtualWindow } from '../lib/virtualList';
 import { DEFAULT_TRANSACTION_FILTER, filterTransactions, type TransactionFilter } from '../lib/transactionFilters';
 import { CopyButton } from './CopyButton';
 import { exportTransactionsToCsv } from '../lib/exportReport';
@@ -13,6 +14,11 @@ import { exportReport } from '../lib/exportReport';
 
 const PER_PAGE = 10;
 const PAGE_SIZE_OPTIONS = [10, 25, 50] as const;
+// Above this many rows in infinite-scroll mode the table is windowed (#1598).
+const VIRTUALIZE_AFTER = 100;
+const VIRTUAL_ROW_HEIGHT = 44;
+const VIRTUAL_VIEWPORT_HEIGHT = 480;
+const VIRTUAL_OVERSCAN = 6;
 
 type SortKey = 'timestamp' | 'fee' | 'status';
 type SortDirection = 'asc' | 'desc';
@@ -162,6 +168,8 @@ export function TransactionHistoryTable({
   const [visibleLimit, setVisibleLimit] = useState(PER_PAGE);
   const [isFetchingMore, setIsFetchingMore] = useState(false);
   const [isInfiniteMode, setIsInfiniteMode] = useState(enableInfiniteScroll);
+  const [tableScrollTop, setTableScrollTop] = useState(0);
+  const tableScrollRef = useRef<HTMLDivElement | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [sortKey, setSortKey] = useState<SortKey | null>(null);
   const [sortDirection, setSortDirection] = useState<SortDirection>('desc');
@@ -207,6 +215,7 @@ export function TransactionHistoryTable({
     });
     setPage(1);
     setVisibleLimit(PER_PAGE);
+    setTableScrollTop(0);
   }, []);
 
   // Jump back to the first page/batch whenever the filter itself changes.
@@ -242,6 +251,30 @@ export function TransactionHistoryTable({
   const visibleTransactions = useMemo(() => {
     return isInfiniteMode ? sortedTransactions.slice(0, visibleLimit) : pageItems;
   }, [isInfiniteMode, sortedTransactions, visibleLimit, pageItems]);
+
+  const useWindowedRows = isInfiniteMode && visibleTransactions.length > VIRTUALIZE_AFTER;
+  const rowWindow = useWindowedRows
+    ? computeVirtualWindow({
+        total: visibleTransactions.length,
+        scrollTop: tableScrollTop,
+        viewportHeight: VIRTUAL_VIEWPORT_HEIGHT,
+        rowHeight: VIRTUAL_ROW_HEIGHT,
+        overscan: VIRTUAL_OVERSCAN,
+      })
+    : null;
+  const renderedTransactions = rowWindow
+    ? visibleTransactions.slice(rowWindow.startIndex, rowWindow.endIndex)
+    : visibleTransactions;
+
+  const handleTableScroll = useCallback((event: React.UIEvent<HTMLDivElement>) => {
+    setTableScrollTop(event.currentTarget.scrollTop);
+  }, []);
+
+  const handleToggleMode = useCallback(() => {
+    setIsInfiniteMode((prev) => !prev);
+    setTableScrollTop(0);
+    if (tableScrollRef.current) tableScrollRef.current.scrollTop = 0;
+  }, []);
 
   const explorerUrl =
     process.env.NEXT_PUBLIC_STELLAR_EXPLORER_URL ?? 'https://stellar.expert/explorer/testnet';
@@ -393,7 +426,12 @@ export function TransactionHistoryTable({
           <Download className="h-3 w-3" /> Export CSV
         </button>
       </div>
-      <div className="overflow-x-auto">
+      <div
+        ref={tableScrollRef}
+        className={clsx('overflow-x-auto', useWindowedRows && 'overflow-y-auto')}
+        style={useWindowedRows ? { maxHeight: VIRTUAL_VIEWPORT_HEIGHT } : undefined}
+        onScroll={useWindowedRows ? handleTableScroll : undefined}
+      >
         <table className="w-full border-collapse text-sm">
           <thead className="border-b border-[#30363d] bg-[#161b22]">
             <tr>
@@ -432,7 +470,8 @@ export function TransactionHistoryTable({
           <tbody>
             {loading
               ? Array.from({ length: 5 }).map((_, i) => <SkeletonRow key={i} />)
-              : visibleTransactions.map((tx) => (
+              : (() => {
+                  const rows = renderedTransactions.map((tx) => (
                   <tr key={tx.hash} className="border-b border-[#21262d] last:border-0 hover:bg-[#161b22]">
                     <td className="px-4 py-3 font-mono text-xs text-[#c9d1d9]">
                       <div className="flex items-center gap-2">
@@ -459,7 +498,24 @@ export function TransactionHistoryTable({
                       </a>
                     </td>
                   </tr>
-                ))}
+                  ));
+                  if (!rowWindow) return rows;
+                  return (
+                    <>
+                      {rowWindow.paddingTop > 0 && (
+                        <tr aria-hidden="true">
+                          <td colSpan={6} style={{ height: rowWindow.paddingTop, padding: 0, border: 0 }} />
+                        </tr>
+                      )}
+                      {rows}
+                      {rowWindow.paddingBottom > 0 && (
+                        <tr aria-hidden="true">
+                          <td colSpan={6} style={{ height: rowWindow.paddingBottom, padding: 0, border: 0 }} />
+                        </tr>
+                      )}
+                    </>
+                  );
+                })()}
           </tbody>
         </table>
       </div>
@@ -488,7 +544,7 @@ export function TransactionHistoryTable({
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => setIsInfiniteMode((prev) => !prev)}
+            onClick={handleToggleMode}
             className="rounded border border-[#30363d] bg-[#161b22] px-2.5 py-1.5 text-xs text-[#8b949e] hover:border-[#8b949e] hover:text-[#c9d1d9]"
           >
             {isInfiniteMode ? 'Paginate' : 'Infinite scroll'}

@@ -8,6 +8,7 @@
 
 import type { AnalyzeResponse } from './sorobantypes';
 import { loadSettings, resolveEndpoint } from './userSettings';
+import { apiCache } from './apiCache';
 
 const DEFAULT_DEV_API_URL = 'http://localhost:8080';
 
@@ -60,6 +61,8 @@ export interface ApiRequestOptions extends Omit<RequestInit, 'body'> {
   body?: BodyInit | object | null;
   /** Overrides the backend for this request (e.g. a per-network backend). */
   baseUrl?: string;
+  /** Set to false to bypass the read-only response cache on GET requests. */
+  cache?: boolean;
 }
 
 export class ApiError extends Error {
@@ -134,7 +137,7 @@ async function parseResponse(response: Response): Promise<unknown> {
 }
 
 async function request<T>(endpoint: string, options: ApiRequestOptions = {}): Promise<T> {
-  const { params, token, headers, body, baseUrl, ...requestInit } = options;
+  const { params, token, headers, body, baseUrl, cache = true, ...requestInit } = options;
   const requestHeaders = new Headers(headers);
 
   if (!requestHeaders.has('Accept')) {
@@ -149,19 +152,37 @@ async function request<T>(endpoint: string, options: ApiRequestOptions = {}): Pr
     requestHeaders.set('Content-Type', 'application/json');
   }
 
-  const response = await fetch(apiUrl(endpoint, params, baseUrl), {
-    ...requestInit,
-    headers: requestHeaders,
-    body: buildBody(body),
-  });
+  const method = (requestInit.method ?? 'GET').toUpperCase();
+  const url = apiUrl(endpoint, params, baseUrl);
 
-  const responseBody = await parseResponse(response);
+  const perform = async (): Promise<T> => {
+    const response = await fetch(url, {
+      ...requestInit,
+      headers: requestHeaders,
+      body: buildBody(body),
+    });
 
-  if (!response.ok) {
-    throw new ApiError(response.status, response.statusText, responseBody);
+    const responseBody = await parseResponse(response);
+
+    if (!response.ok) {
+      throw new ApiError(response.status, response.statusText, responseBody);
+    }
+
+    return responseBody as T;
+  };
+
+  if (method !== 'GET') {
+    const result = await perform();
+    // Mutations and simulations can change what the read-only endpoints return.
+    apiCache.invalidate();
+    return result;
   }
 
-  return responseBody as T;
+  if (!cache || requestInit.signal) {
+    return perform();
+  }
+
+  return apiCache.load(`GET ${url}`, perform);
 }
 
 export const apiClient = {
