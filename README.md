@@ -9,9 +9,12 @@
 Building on Soroban requires careful resource management. SoroScope provides a "Nutrition Label" for your smart contracts, helping you optimize for lower fees and higher performance before you deploy to Mainnet.
 
 ## 🧱 Monorepo Structure
-- `/core`: Rust-based CLI for simulating and profiling contracts.
+- `/core`: Rust-based CLI and API server for simulating and profiling contracts.
 - `/web`: Next.js + Tailwind CSS dashboard for visualizing resource heatmaps.
-- `/contracts`: Sample Soroban contracts used for benchmarking.
+- `/contracts`: Soroban contracts used for benchmarking and integration tests.
+- `/docs`: Architecture, API and integration documentation.
+- `/scripts`: Deployment helpers.
+- `/tests`: Standalone engine integration tests.
 - `/.github/workflows`: CI/CD pipelines.
 
 ## ⚙️ Getting Started
@@ -104,8 +107,19 @@ The **web** app is a Next.js + Tailwind CSS dashboard for exploring resource usa
 - **Global Search (`Cmd+K` / `Ctrl+K`)**: Quick-search overlay for jumping to any panel, page or contract function from anywhere in the app.
 - **Custom Endpoints**: `/settings` stores a self-hosted Soroban RPC and indexer URL in LocalStorage, with a connection test for each.
 - **Off-Thread WASM Decoding**: Uploaded bytecode is decoded and validated in a dedicated Web Worker, so large contracts never freeze the UI.
+- **Diagnostics Footer**: Every page shows the running version, build commit, selected network and API base URL, with a "Copy diagnostics" action for bug reports.
 
 See [docs/FRONTEND_FEATURES.md](docs/FRONTEND_FEATURES.md) for details.
+
+### Environment Variables
+Copy [`web/.env.example`](web/.env.example) to `web/.env.local` and adjust as needed. All variables are optional:
+
+| Variable | Purpose | Default |
+|---|---|---|
+| `NEXT_PUBLIC_API_URL` | Base URL of the SoroScope analyzer backend | `http://localhost:8080` |
+| `NEXT_PUBLIC_APP_VERSION` | Version shown in the diagnostics footer | `version` from `web/package.json` |
+| `NEXT_PUBLIC_BUILD_COMMIT` | Commit shown in the diagnostics footer | `GITHUB_SHA` in CI, else `git rev-parse --short HEAD` |
+| `NEXT_PUBLIC_BUILD_TIME` | Build timestamp in the copied diagnostics | Build time |
 
 ### Install Dependencies
 ```bash
@@ -144,9 +158,17 @@ This folder contains sample Soroban contracts. To build them for analysis:
 ```bash
 # Build all contracts to WASM
 cargo build --target wasm32-unknown-unknown --release
+
+# Or let the helper test each contract and build WASM for the cdylib crates
+bash scripts/test-contracts.sh --wasm
+
+# Test a single contract (package name from contracts/*/Cargo.toml)
+cargo test --locked -p liquidity_pool
 ```
 
-The resulting `.wasm` files will be located in `target/wasm32-unknown-unknown/release/`. You can upload these to the Web Dashboard for profiling.
+The resulting `.wasm` files will be located in `target/wasm32-unknown-unknown/release/`. You can upload these to the Web Dashboard for profiling. See [docs/development.md](docs/development.md) for the contract inventory and per-contract commands.
+
+New contract READMEs follow [contracts/README_TEMPLATE.md](contracts/README_TEMPLATE.md). Reference docs live next to the contracts: [concentrated_amm](contracts/concentrated_amm/README.md), [multi_yield_vault](contracts/multi_yield_vault/README.md), [timelocked_escrow](contracts/timelocked_escrow/README.md), [cross_chain_payload](contracts/cross_chain_payload/README.md), [governance](contracts/governance/README.md), [liquidity_pool](contracts/liquidity_pool/README.md), [cross_chain_verifier](contracts/cross_chain_verifier/README.md).
 
 ---
 
