@@ -158,9 +158,15 @@ This folder contains sample Soroban contracts. To build them for analysis:
 ```bash
 # Build all contracts to WASM
 cargo build --target wasm32-unknown-unknown --release
+
+# Or let the helper test each contract and build WASM for the cdylib crates
+bash scripts/test-contracts.sh --wasm
+
+# Test a single contract (package name from contracts/*/Cargo.toml)
+cargo test --locked -p liquidity_pool
 ```
 
-The resulting `.wasm` files will be located in `target/wasm32-unknown-unknown/release/`. You can upload these to the Web Dashboard for profiling.
+The resulting `.wasm` files will be located in `target/wasm32-unknown-unknown/release/`. You can upload these to the Web Dashboard for profiling. See [docs/development.md](docs/development.md) for the contract inventory and per-contract commands.
 
 ---
 
