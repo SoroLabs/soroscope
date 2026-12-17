@@ -1,6 +1,13 @@
 /** @type {import('next').NextConfig} */
 const isProd = process.env.NODE_ENV === "production";
 
+// Fail clearly at build/start when public env vars are missing or malformed (#1600).
+const { validatePublicEnv, formatEnvErrors } = require("./lib/env");
+const envValidation = validatePublicEnv(process.env);
+if (!envValidation.ok) {
+  throw new Error(formatEnvErrors(envValidation.errors));
+}
+
 /**
  * Content-Security-Policy for the Pages-router dashboard.
  *
