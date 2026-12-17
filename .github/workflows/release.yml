@@ -8,15 +8,66 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # Reproducible-build settings: pin timestamps and strip host-specific paths
+  # from the compiled binaries so repeated builds of the same commit match.
+  SOURCE_DATE_EPOCH: "1700000000"
+  CARGO_INCREMENTAL: "0"
+  RUSTFLAGS: "--remap-path-prefix=${{ github.workspace }}=/build"
 
 permissions:
   contents: write
 
 # ---------------------------------------------------------------------------
-# Job 1 – Build core binaries (matrix: Linux x86_64 + macOS arm64)
+# Release process (see docs/RELEASING.md for the full runbook)
+#
+#   1. Bump versions and update CHANGELOG.md on `main`.
+#   2. Tag the release commit with a semver tag: `vMAJOR.MINOR.PATCH`
+#      (optionally suffixed with `-rc1`, `-alpha1` or `-beta1`).
+#   3. Push the tag: `git push origin vX.Y.Z`. This workflow then:
+#        - validates the tag format (fails fast on malformed tags),
+#        - builds core binaries + contract WASMs with reproducible flags,
+#        - generates SHA256SUMS.txt covering every release asset,
+#        - publishes a GitHub Release with auto-generated notes.
+#   4. Verify the published assets locally:
+#        `sha256sum -c SHA256SUMS.txt`
 # ---------------------------------------------------------------------------
 jobs:
+  # ---------------------------------------------------------------------------
+  # Job 0 – Validate the pushed tag before spending CI minutes on builds
+  # ---------------------------------------------------------------------------
+  validate-tag:
+    name: Validate release tag
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      prerelease: ${{ steps.tag.outputs.prerelease }}
+      date: ${{ steps.tag.outputs.date }}
+    steps:
+      - name: Check tag matches semver pattern
+        id: tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          # vMAJOR.MINOR.PATCH with optional -rcN / -alphaN / -betaN suffix
+          if ! echo "$TAG" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+(-(rc|alpha|beta)[0-9]*)?$'; then
+            echo "::error::Invalid release tag '$TAG'. Expected vMAJOR.MINOR.PATCH[-rcN|-alphaN|-betaN]."
+            exit 1
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "date=$(date -u '+%Y-%m-%d')" >> "$GITHUB_OUTPUT"
+          if echo "$TAG" | grep -qE '\-(rc|alpha|beta)'; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # ---------------------------------------------------------------------------
+  # Job 1 – Build core binaries (matrix: Linux x86_64 + macOS arm64)
+  # ---------------------------------------------------------------------------
   build-core-binaries:
+    needs: validate-tag
+=======
     name: Build release binaries (${{ matrix.name }})
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -47,12 +98,16 @@ jobs:
 
       - name: Build soroscope-core
         working-directory: core
+        env:
+          RUSTFLAGS: "--remap-path-prefix=${{ github.workspace }}=/build --remap-path-prefix=${{ github.workspace }}/core=/build/core"
         run: |
           cargo build --locked --release --target ${{ matrix.target }} \
             --bin soroscope-core
 
       - name: Build rpc-proxy
         working-directory: core
+        env:
+          RUSTFLAGS: "--remap-path-prefix=${{ github.workspace }}=/build --remap-path-prefix=${{ github.workspace }}/core=/build/core"
         run: |
           cargo build --locked --release --target ${{ matrix.target }} \
             --bin rpc-proxy
@@ -79,6 +134,7 @@ jobs:
   # ---------------------------------------------------------------------------
   build-contract-wasm:
     name: Build Soroban contract WASM artifacts
+    needs: validate-tag
     runs-on: ubuntu-latest
 
     steps:
@@ -97,6 +153,8 @@ jobs:
 
       - name: Compile all contract crates to WASM
         shell: bash
+        env:
+          RUSTFLAGS: "--remap-path-prefix=${{ github.workspace }}=/build"
         run: |
           set -euo pipefail
           mkdir -p release-wasm
@@ -141,6 +199,7 @@ jobs:
   publish-release:
     name: Publish GitHub release
     needs:
+      - validate-tag
       - build-core-binaries
       - build-contract-wasm
     runs-on: ubuntu-latest
@@ -148,6 +207,11 @@ jobs:
       contents: write
 
     steps:
+      - name: Checkout (for changelog generation)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - name: Download all artifacts
         uses: actions/download-artifact@v4
         with:
@@ -163,21 +227,39 @@ jobs:
           echo "Release assets:"
           ls -lh release-assets
           cd release-assets
-          sha256sum * > SHA256SUMS.txt
+          # Deterministic ordering so SHA256SUMS.txt is stable across runs
+          find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -printf '%f\n' \
+            | LC_ALL=C sort | xargs sha256sum > SHA256SUMS.txt
           cat SHA256SUMS.txt
+
+      - name: Generate changelog from git history
+        id: changelog
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          PREV_TAG="$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)"
+          if [ -n "$PREV_TAG" ]; then
+            RANGE="${PREV_TAG}..${TAG}"
+          else
+            RANGE="${TAG}"
+          fi
+          {
+            echo "changelog<<EOF"
+            echo "### 📝 Changes since ${PREV_TAG:-the beginning}"
+            echo
+            git log --no-merges --pretty=format:'- %s (%h)' "$RANGE"
+            echo
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Derive release metadata
         id: meta
         run: |
-          TAG="${GITHUB_REF_NAME}"
+          TAG="${{ needs.validate-tag.outputs.tag }}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "date=$(date -u '+%Y-%m-%d')" >> "$GITHUB_OUTPUT"
-          # Mark as pre-release if tag contains -rc, -alpha, or -beta
-          if echo "$TAG" | grep -qE '\-(rc|alpha|beta)'; then
-            echo "prerelease=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "prerelease=false" >> "$GITHUB_OUTPUT"
-          fi
+          echo "date=${{ needs.validate-tag.outputs.date }}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${{ needs.validate-tag.outputs.prerelease }}" >> "$GITHUB_OUTPUT"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -189,6 +271,8 @@ jobs:
           generate_release_notes: true
           body: |
             ## SoroScope ${{ steps.meta.outputs.tag }} — ${{ steps.meta.outputs.date }}
+
+            ${{ steps.changelog.outputs.changelog }}
 
             ### 📦 Release Artifacts
 
@@ -225,4 +309,6 @@ jobs:
 
             ---
             Built from commit ${{ github.sha }}
-          files: release-assets/*
+          files: |
+            release-assets/*
+            release-assets/SHA256SUMS.txt
