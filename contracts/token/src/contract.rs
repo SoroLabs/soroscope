@@ -10,10 +10,11 @@ use crate::metadata::{read_decimal, read_name, read_symbol, write_metadata};
 use emergency_guard::{EmergencyGuard, GuardError, PauseType};
 use soroban_sdk::{contract, contractimpl, panic_with_error, vec, Address, Env, String, Vec};
 
-fn require_not_paused(e: &Env, operation: u32) {
+fn require_not_paused(e: &Env, operation: u32) -> Result<(), Error> {
     if EmergencyGuard::is_paused(e.clone(), operation) {
-        panic!("operation paused");
+        return Err(Error::OperationPaused);
     }
+    Ok(())
 }
 
 /// Emitted when the admin claws tokens back from an account.
@@ -31,6 +32,119 @@ fn emit_clawback(e: &Env, from: &Address, amount: i128) {
             from: from.clone(),
             amount,
         },
+    );
+}
+
+/// Emitted when the token is initialized.
+#[soroban_sdk::contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InitializeEvent {
+    pub admin: Address,
+    pub decimal: u32,
+    pub name: String,
+    pub symbol: String,
+    pub max_supply: i128,
+}
+
+fn emit_initialize(e: &Env, admin: &Address, decimal: u32, name: &String, symbol: &String, max_supply: i128) {
+    e.events().publish(
+        (String::from_str(e, "initialize"), admin.clone()),
+        InitializeEvent {
+            admin: admin.clone(),
+            decimal,
+            name: name.clone(),
+            symbol: symbol.clone(),
+            max_supply,
+        },
+    );
+}
+
+/// Emitted when tokens are minted.
+#[soroban_sdk::contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MintEvent {
+    pub to: Address,
+    pub amount: i128,
+}
+
+fn emit_mint(e: &Env, to: &Address, amount: i128) {
+    e.events().publish(
+        (String::from_str(e, "mint"), to.clone()),
+        MintEvent {
+            to: to.clone(),
+            amount,
+        },
+    );
+}
+
+/// Emitted when tokens are burned.
+#[soroban_sdk::contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BurnEvent {
+    pub from: Address,
+    pub amount: i128,
+}
+
+fn emit_burn(e: &Env, from: &Address, amount: i128) {
+    e.events().publish(
+        (String::from_str(e, "burn"), from.clone()),
+        BurnEvent {
+            from: from.clone(),
+            amount,
+        },
+    );
+}
+
+/// Emitted when tokens are transferred.
+#[soroban_sdk::contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TransferEvent {
+    pub from: Address,
+    pub to: Address,
+    pub amount: i128,
+}
+
+fn emit_transfer(e: &Env, from: &Address, to: &Address, amount: i128) {
+    e.events().publish(
+        (String::from_str(e, "transfer"), from.clone()),
+        TransferEvent {
+            from: from.clone(),
+            to: to.clone(),
+            amount,
+        },
+    );
+}
+
+/// Emitted when the admin role is transferred.
+#[soroban_sdk::contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SetAdminEvent {
+    pub old_admin: Address,
+    pub new_admin: Address,
+}
+
+fn emit_set_admin(e: &Env, old_admin: &Address, new_admin: &Address) {
+    e.events().publish(
+        (String::from_str(e, "set_admin"), old_admin.clone()),
+        SetAdminEvent {
+            old_admin: old_admin.clone(),
+            new_admin: new_admin.clone(),
+        },
+    );
+}
+
+/// Emitted when an operation is paused or unpaused.
+#[soroban_sdk::contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PauseEvent {
+    pub operation: u32,
+    pub paused: bool,
+}
+
+fn emit_pause(e: &Env, operation: u32, paused: bool) {
+    e.events().publish(
+        (String::from_str(e, "pause"), operation),
+        PauseEvent { operation, paused },
     );
 }
 
@@ -92,18 +206,22 @@ impl TokenTrait for Token {
         max_supply: i128,
     ) {
         if has_administrator(&e) {
-            panic!("already initialized");
+            panic_with_error!(&e, Error::AlreadyInitialized);
         }
         write_administrator(&e, &admin);
-        EmergencyGuard::initialize(e.clone(), vec![&e, admin.clone()], 1)
-            .expect("failed to initialize emergency guard");
+        if EmergencyGuard::initialize(e.clone(), vec![&e, admin.clone()], 1).is_err() {
+            panic_with_error!(&e, Error::GuardInitializationFailed);
+        }
         // One write instead of three separate writes for name/symbol/decimals.
         write_metadata(&e, &name, &symbol, decimal);
         write_max_supply(&e, max_supply);
+        emit_initialize(&e, &admin, decimal, &name, &symbol, max_supply);
     }
 
     fn mint(e: Env, to: Address, amount: i128) {
-        require_not_paused(&e, PauseType::MINT);
+        if let Err(err) = require_not_paused(&e, PauseType::MINT) {
+            panic_with_error!(&e, err);
+        }
         let admin = read_administrator(&e);
         admin.require_auth();
         e.storage().instance().extend_ttl(100, 100);
@@ -114,8 +232,9 @@ impl TokenTrait for Token {
             panic_with_error!(&e, Error::SupplyCapExceeded);
         }
 
-        receive_balance(&e, to, amount);
+        receive_balance(&e, to.clone(), amount);
         write_total_supply(&e, supply + amount);
+        emit_mint(&e, &to, amount);
     }
 
     fn set_admin(e: Env, new_admin: Address) {
@@ -123,23 +242,45 @@ impl TokenTrait for Token {
         admin.require_auth();
         e.storage().instance().extend_ttl(100, 100);
 
-        EmergencyGuard::add_admin(e.clone(), vec![&e, admin.clone()], new_admin.clone())
-            .expect("failed to add token admin");
-        EmergencyGuard::remove_admin(e.clone(), vec![&e, admin.clone()], admin)
-            .expect("failed to remove old token admin");
+        if EmergencyGuard::add_admin(e.clone(), vec![&e, admin.clone()], new_admin.clone()).is_err() {
+            panic_with_error!(&e, Error::Unauthorized);
+        }
+        if EmergencyGuard::remove_admin(e.clone(), vec![&e, admin.clone()], admin.clone()).is_err() {
+            panic_with_error!(&e, Error::Unauthorized);
+        }
         write_administrator(&e, &new_admin);
+        emit_set_admin(&e, &admin, &new_admin);
     }
 
     fn guard_pause(e: Env, admin: Address, operation: u32, paused: bool) -> Result<(), GuardError> {
-        EmergencyGuard::set_pause(e, admin, operation, paused)
+        admin.require_auth();
+        let result = EmergencyGuard::set_pause(e.clone(), admin, operation, paused);
+        if result.is_ok() {
+            emit_pause(&e, operation, paused);
+        }
+        result
     }
 
     fn emergency_pause(e: Env, approvers: Vec<Address>) -> Result<(), GuardError> {
-        EmergencyGuard::emergency_pause(e, approvers)
+        for approver in approvers.iter() {
+            approver.require_auth();
+        }
+        let result = EmergencyGuard::emergency_pause(e.clone(), approvers);
+        if result.is_ok() {
+            emit_pause(&e, PauseType::ALL, true);
+        }
+        result
     }
 
     fn guard_resume(e: Env, approvers: Vec<Address>) -> Result<(), GuardError> {
-        EmergencyGuard::resume(e, approvers)
+        for approver in approvers.iter() {
+            approver.require_auth();
+        }
+        let result = EmergencyGuard::resume(e.clone(), approvers);
+        if result.is_ok() {
+            emit_pause(&e, PauseType::ALL, false);
+        }
+        result
     }
 
     fn guard_add_admin(
@@ -147,6 +288,9 @@ impl TokenTrait for Token {
         approvers: Vec<Address>,
         new_admin: Address,
     ) -> Result<(), GuardError> {
+        for approver in approvers.iter() {
+            approver.require_auth();
+        }
         EmergencyGuard::add_admin(e, approvers, new_admin)
     }
 
@@ -155,6 +299,9 @@ impl TokenTrait for Token {
         approvers: Vec<Address>,
         admin: Address,
     ) -> Result<(), GuardError> {
+        for approver in approvers.iter() {
+            approver.require_auth();
+        }
         EmergencyGuard::remove_admin(e, approvers, admin)
     }
 
@@ -187,45 +334,57 @@ impl TokenTrait for Token {
     }
 
     fn transfer(e: Env, from: Address, to: Address, amount: i128) {
-        require_not_paused(&e, PauseType::TRANSFER);
+        if let Err(err) = require_not_paused(&e, PauseType::TRANSFER) {
+            panic_with_error!(&e, err);
+        }
         from.require_auth();
         e.storage().instance().extend_ttl(100, 100);
         require_authorized(&e, &from);
         require_authorized(&e, &to);
 
-        spend_balance(&e, from, amount);
-        receive_balance(&e, to, amount);
+        spend_balance(&e, from.clone(), amount);
+        receive_balance(&e, to.clone(), amount);
+        emit_transfer(&e, &from, &to, amount);
     }
 
     fn transfer_from(e: Env, spender: Address, from: Address, to: Address, amount: i128) {
-        require_not_paused(&e, PauseType::TRANSFER);
+        if let Err(err) = require_not_paused(&e, PauseType::TRANSFER) {
+            panic_with_error!(&e, err);
+        }
         spender.require_auth();
         e.storage().instance().extend_ttl(100, 100);
         require_authorized(&e, &from);
         require_authorized(&e, &to);
 
         spend_allowance(&e, from.clone(), spender, amount);
-        spend_balance(&e, from, amount);
-        receive_balance(&e, to, amount);
+        spend_balance(&e, from.clone(), amount);
+        receive_balance(&e, to.clone(), amount);
+        emit_transfer(&e, &from, &to, amount);
     }
 
     fn burn(e: Env, from: Address, amount: i128) {
-        require_not_paused(&e, PauseType::BURN);
+        if let Err(err) = require_not_paused(&e, PauseType::BURN) {
+            panic_with_error!(&e, err);
+        }
         from.require_auth();
         e.storage().instance().extend_ttl(100, 100);
 
         spend_balance(&e, from.clone(), amount);
         write_total_supply(&e, read_total_supply(&e) - amount);
+        emit_burn(&e, &from, amount);
     }
 
     fn burn_from(e: Env, spender: Address, from: Address, amount: i128) {
-        require_not_paused(&e, PauseType::BURN);
+        if let Err(err) = require_not_paused(&e, PauseType::BURN) {
+            panic_with_error!(&e, err);
+        }
         spender.require_auth();
         e.storage().instance().extend_ttl(100, 100);
 
         spend_allowance(&e, from.clone(), spender, amount);
-        spend_balance(&e, from, amount);
+        spend_balance(&e, from.clone(), amount);
         write_total_supply(&e, read_total_supply(&e) - amount);
+        emit_burn(&e, &from, amount);
     }
 
     fn total_supply(e: Env) -> i128 {

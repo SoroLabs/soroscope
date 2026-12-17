@@ -6,29 +6,19 @@ This document describes the recommended branch protection settings and required 
 
 The following checks should be marked as **required** for merging into `main`. All check names are derived from the `name:` fields of the corresponding GitHub Actions jobs and must remain stable to avoid breaking branch protection rules.
 
-### Core (Rust)
+These jobs run in [SoroScope CI](../.github/workflows/ci.yml). Select the names shown by GitHub after the workflow runs on a pull request.
 
-| Check name | Workflow | Description |
-| --- | --- | --- |
-| `core / fmt` | `core.yml` | `cargo fmt --all -- --check` |
-| `core / clippy` | `core.yml` | `cargo clippy --all-targets --all-features -- -D warnings` |
-| `core / test` | `core.yml` | `cargo test --all-features` |
-
-### Web
-
-| Check name | Workflow | Description |
-| --- | --- | --- |
-| `web / lint` | `web.yml` | Lint the web frontend |
-| `web / build` | `web.yml` | Production build of the web frontend |
-
-### Contracts
-
-| Check name | Workflow | Description |
-| --- | --- | --- |
-| `contracts / build` | `contracts.yml` | Build the smart contracts |
-| `contracts / test` | `contracts.yml` | Run the contract test suite |
-
-> **Note:** Job names are intentionally prefixed with the workflow/component (e.g. `core / fmt`) so that required checks remain unambiguous and stable even if workflows are reorganized. Do not rename these jobs without updating the branch protection rules in the same change.
+| Check name | Purpose |
+| --- | --- |
+| `Build WASM` | Build and optimize the liquidity pool contract for WASM |
+| `Security Scan` | Audit Rust and web dependencies |
+| `Cargo Check` | Check all Rust targets |
+| `Rustfmt` | Check Rust formatting |
+| `Clippy` | Lint all targets and features |
+| `Test` | Run the Rust test suite |
+| `Fuzz Smoke Test` | Exercise the XDR decoder and WASM parser |
+| `Frontend Check` | Lint and test the frontend |
+| `E.E. Tests` | Run browser tests |
 
 ## Branch Protection Settings for `main`
 
@@ -41,14 +31,7 @@ Configure the following in **Settings → Branches → Branch protection rules**
   - Require approval of the most recent reviewable push: **enabled**
 - **Require status checks to pass before merging**
   - Require branches to be up to date before merging: **enabled**
-  - Required checks:
-    - `core / fmt`
-    - `core / clippy`
-    - `core / test`
-    - `web / lint`
-    - `web / build`
-    - `contracts / build`
-    - `contracts / test`
+  - Select all checks listed in [Required Status Checks](#required-status-checks).
 - **Require conversation resolution before merging**: **enabled**
 - **Require linear history**: **enabled** (recommended)
 - **Require signed commits**: **recommended** (optional, per team policy)
@@ -62,7 +45,7 @@ Configure the following in **Settings → Branches → Branch protection rules**
 To keep required checks reliable:
 
 1. Each required job must have an explicit, stable `name:` in its workflow file.
-2. Job names use the `<component> / <task>` convention (e.g. `core / test`).
+2. Keep the display names in the table above consistent with the workflow.
 3. Renaming a required job is a **breaking change** for branch protection — update this document and the branch protection rules in the same PR.
 4. Avoid matrix-generated job names as required checks unless the matrix is fixed, since dynamic names can cause checks to appear/disappear.
 
@@ -97,7 +80,7 @@ To keep required checks reliable:
 
 Use this checklist when reviewing or merging PRs into `main`:
 
-- [ ] All required status checks are green (`core / fmt`, `core / clippy`, `core / test`, `web / lint`, `web / build`, `contracts / build`, `contracts / test`).
+- [ ] All checks in the required status checks table are green.
 - [ ] Branch is up to date with `main`.
 - [ ] At least one approving review from a code owner (where applicable).
 - [ ] All review conversations are resolved.

@@ -29,20 +29,35 @@ mod test;
 
 // ── Errors ────────────────────────────────────────────────────────────────────
 
+/// Standardized contract error codes.
+///
+/// ## Error code ranges
+/// - `1..=99`   — lifecycle / initialization errors
+/// - `100..=199` — validation / input errors
+/// - `200..=299` — authorization / access-control errors
+/// - `300..=399` — external interaction / state errors
+///
+/// All fallible entry points return `Result<_, Error>`; no raw panics are used
+/// for expected failure paths.
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
 #[repr(u32)]
 pub enum Error {
+    // Lifecycle (1..=99)
     AlreadyInitialized = 1,
     NotInitialized = 2,
-    InvalidAmount = 3,
-    TooManyPools = 4,
-    PoolAlreadyRegistered = 5,
-    PoolNotFound = 6,
-    SlippageExceeded = 7,
-    InsufficientShares = 8,
-    Unauthorized = 9,
-    InvalidWeights = 10,
+    Paused = 3,
+    // Validation (100..=199)
+    InvalidAmount = 100,
+    InvalidWeights = 101,
+    // Authorization (200..=299)
+    Unauthorized = 200,
+    // External interaction / state (300..=399)
+    TooManyPools = 300,
+    PoolAlreadyRegistered = 301,
+    PoolNotFound = 302,
+    SlippageExceeded = 303,
+    InsufficientShares = 304,
 }
 
 // ── External pool interface ───────────────────────────────────────────────────
@@ -83,6 +98,8 @@ pub struct VaultState {
     pub slippage_bps: i128,
     /// Assumed daily volume as a fraction of pool reserve, in bps (default 10_000 = 100%).
     pub volume_proxy_bps: i128,
+    /// Whether user deposits/withdrawals are paused.
+    pub paused: bool,
 }
 
 /// Per-pool allocation record.
@@ -220,7 +237,7 @@ fn deposit_value_in_pool(e: &Env, alloc: &PoolAllocation) -> i128 {
 
 fn validate_weighted_pools(e: &Env, pools: &Vec<PoolAllocation>) -> Result<(), Error> {
     for i in 0..pools.len() {
-        let alloc = pools.get(i).unwrap();
+        let alloc = pools.get(i).ok_or(Error::InvalidWeights)?;
         if alloc.weight == 0 {
             continue;
         }
@@ -230,6 +247,11 @@ fn validate_weighted_pools(e: &Env, pools: &Vec<PoolAllocation>) -> Result<(), E
         }
     }
     Ok(())
+}
+
+/// Emit a standardized event for a critical state transition.
+fn emit_event(e: &Env, name: &str, payload: impl soroban_sdk::IntoVal<Env, soroban_sdk::Val>) {
+    e.events().publish((Symbol::new(e, name),), payload);
 }
 
 // ── Contract ──────────────────────────────────────────────────────────────────
@@ -257,14 +279,16 @@ impl MultiYieldVault {
         save_vault(
             &e,
             &VaultState {
-                deposit_token,
-                admin,
+                deposit_token: deposit_token.clone(),
+                admin: admin.clone(),
                 total_shares: 0,
                 total_assets: 0,
                 slippage_bps,
                 volume_proxy_bps,
+                paused: false,
             },
         );
+        emit_event(&e, "initialize", (admin, deposit_token));
         Ok(())
     }
 
@@ -279,17 +303,18 @@ impl MultiYieldVault {
             return Err(Error::TooManyPools);
         }
         for i in 0..pools.len() {
-            if pools.get(i).unwrap().pool == pool {
+            if pools.get(i).ok_or(Error::PoolNotFound)?.pool == pool {
                 return Err(Error::PoolAlreadyRegistered);
             }
         }
         pools.push_back(PoolAllocation {
-            pool,
+            pool: pool.clone(),
             lp_shares: 0,
             deposit_is_a,
             weight: 0,
         });
         save_pools(&e, &pools);
+        emit_event(&e, "register_pool", (pool, deposit_is_a));
         Ok(())
     }
 
@@ -306,11 +331,11 @@ impl MultiYieldVault {
 
         let mut sum_weights: u32 = 0;
         for i in 0..weights.len() {
-            let w = weights.get(i).unwrap();
+            let w = weights.get(i).ok_or(Error::InvalidWeights)?;
             if w > 5_000 {
                 return Err(Error::InvalidWeights);
             }
-            sum_weights += w;
+            sum_weights = sum_weights.saturating_add(w);
         }
 
         if sum_weights != 10_000 {
@@ -318,22 +343,37 @@ impl MultiYieldVault {
         }
 
         for i in 0..pools.len() {
-            let mut alloc = pools.get(i).unwrap();
-            alloc.weight = weights.get(i).unwrap();
+            let mut alloc = pools.get(i).ok_or(Error::InvalidWeights)?;
+            alloc.weight = weights.get(i).ok_or(Error::InvalidWeights)?;
             pools.set(i, alloc);
         }
 
         validate_weighted_pools(&e, &pools)?;
 
         save_pools(&e, &pools);
+        emit_event(&e, "set_weights", weights);
         Ok(())
     }
 
     pub fn set_slippage(e: Env, slippage_bps: i128) -> Result<(), Error> {
         let mut vault = load_vault(&e)?;
         vault.admin.require_auth();
+        if slippage_bps < 0 || slippage_bps > 10_000 {
+            return Err(Error::InvalidAmount);
+        }
         vault.slippage_bps = slippage_bps;
         save_vault(&e, &vault);
+        emit_event(&e, "set_slippage", slippage_bps);
+        Ok(())
+    }
+
+    /// Pause or unpause user deposits and withdrawals. Admin only.
+    pub fn set_paused(e: Env, paused: bool) -> Result<(), Error> {
+        let mut vault = load_vault(&e)?;
+        vault.admin.require_auth();
+        vault.paused = paused;
+        save_vault(&e, &vault);
+        emit_event(&e, "pause", paused);
         Ok(())
     }
 
@@ -347,6 +387,9 @@ impl MultiYieldVault {
         }
         from.require_auth();
         let mut vault = load_vault(&e)?;
+        if vault.paused {
+            return Err(Error::Paused);
+        }
         let pools = load_pools(&e);
         if pools.is_empty() {
             return Err(Error::PoolNotFound);
@@ -378,8 +421,8 @@ impl MultiYieldVault {
         let mut sum_weights: u32 = 0;
         let mut last_non_zero_idx: Option<u32> = None;
         for i in 0..pools.len() {
-            let w = pools.get(i).unwrap().weight;
-            sum_weights += w;
+            let w = pools.get(i).ok_or(Error::InvalidWeights)?.weight;
+            sum_weights = sum_weights.saturating_add(w);
             if w > 0 {
                 last_non_zero_idx = Some(i);
             }
@@ -395,7 +438,7 @@ impl MultiYieldVault {
         let mut remaining_amount = amount;
 
         for i in 0..pools_mut.len() {
-            let mut alloc = pools_mut.get(i).unwrap();
+            let mut alloc = pools_mut.get(i).ok_or(Error::PoolNotFound)?;
             if alloc.weight == 0 {
                 continue;
             }
@@ -442,6 +485,7 @@ impl MultiYieldVault {
         vault.total_assets += amount;
         save_vault(&e, &vault);
 
+        emit_event(&e, "deposit", (from, amount, shares));
         Ok(shares)
     }
 
@@ -452,6 +496,9 @@ impl MultiYieldVault {
         }
         to.require_auth();
         let mut vault = load_vault(&e)?;
+        if vault.paused {
+            return Err(Error::Paused);
+        }
 
         let bal_key = DataKey::Balance(to.clone());
         let cur: i128 = e.storage().persistent().get(&bal_key).unwrap_or(0);
@@ -477,7 +524,7 @@ impl MultiYieldVault {
         let mut pools = load_pools(&e);
 
         for i in 0..pools.len() {
-            let mut alloc = pools.get(i).unwrap();
+            let mut alloc = pools.get(i).ok_or(Error::PoolNotFound)?;
             if alloc.lp_shares == 0 {
                 continue;
             }
@@ -509,6 +556,7 @@ impl MultiYieldVault {
         vault.total_assets = vault.total_assets.saturating_sub(assets);
         save_vault(&e, &vault);
 
+        emit_event(&e, "withdraw", (to, shares, assets));
         Ok(assets)
     }
 
@@ -517,6 +565,7 @@ impl MultiYieldVault {
     /// Rebalance: redistribute all assets across all pools based on strategy weights.
     pub fn rebalance(e: Env) -> Result<(), Error> {
         let vault = load_vault(&e)?;
+        vault.admin.require_auth();
         let mut pools = load_pools(&e);
         if pools.len() <= 1 {
             return Ok(()); // nothing to rebalance
@@ -526,8 +575,8 @@ impl MultiYieldVault {
         let mut sum_weights: u32 = 0;
         let mut last_non_zero_idx: Option<u32> = None;
         for i in 0..pools.len() {
-            let w = pools.get(i).unwrap().weight;
-            sum_weights += w;
+            let w = pools.get(i).ok_or(Error::InvalidWeights)?.weight;
+            sum_weights = sum_weights.saturating_add(w);
             if w > 0 {
                 last_non_zero_idx = Some(i);
             }
@@ -542,7 +591,7 @@ impl MultiYieldVault {
 
         // Step 1: withdraw from all pools.
         for i in 0..pools.len() {
-            let mut alloc = pools.get(i).unwrap();
+            let mut alloc = pools.get(i).ok_or(Error::PoolNotFound)?;
             if alloc.lp_shares == 0 {
                 continue;
             }
@@ -575,7 +624,7 @@ impl MultiYieldVault {
         if total_to_move > 0 {
             let mut remaining_amount = total_to_move;
             for i in 0..pools.len() {
-                let mut alloc = pools.get(i).unwrap();
+                let mut alloc = pools.get(i).ok_or(Error::PoolNotFound)?;
                 if alloc.weight == 0 {
                     continue;
                 }
@@ -612,8 +661,7 @@ impl MultiYieldVault {
 
         save_pools(&e, &pools);
 
-        e.events()
-            .publish((Symbol::new(&e, "rebalance"),), (last_idx, total_to_move));
+        emit_event(&e, "rebalance", (last_idx, total_to_move));
         Ok(())
     }
 
@@ -666,7 +714,7 @@ impl MultiYieldVault {
         let pools = load_pools(&e);
         let mut aprs = Vec::new(&e);
         for i in 0..pools.len() {
-            let alloc = pools.get(i).unwrap();
+            let alloc = pools.get(i).ok_or(Error::PoolNotFound)?;
             let client = AmmPoolClient::new(&e, &alloc.pool);
             let fee_bps = client.get_fee();
             aprs.push_back(estimate_apr_bps(fee_bps, vault.volume_proxy_bps));
@@ -682,7 +730,10 @@ impl MultiYieldVault {
         let mut best_idx = 0u32;
         let mut best_apr: i128 = -1;
         for i in 0..pools.len() {
-            let alloc = pools.get(i).unwrap();
+            let alloc = match pools.get(i) {
+                Some(a) => a,
+                None => continue,
+            };
             let client = AmmPoolClient::new(e, &alloc.pool);
             let fee_bps = client.get_fee();
             let apr = estimate_apr_bps(fee_bps, vault.volume_proxy_bps);

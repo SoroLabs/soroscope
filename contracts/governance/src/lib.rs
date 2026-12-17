@@ -7,37 +7,138 @@ use soroban_sdk::{
 #[cfg(test)]
 mod test;
 
+/// Standardized governance error codes.
+///
+/// Error code ranges (shared convention across contracts):
+/// - 1..=99:   initialization / lifecycle state errors
+/// - 100..=199: authorization and access-control errors
+/// - 200..=299: validation / input errors
+/// - 300..=399: voting and proposal state errors
+/// - 400..=499: arithmetic / overflow errors
+///
+/// All codes are stable and must not be renumbered.
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
 #[repr(u32)]
 pub enum Error {
+    // 1..=99: initialization / lifecycle
     AlreadyInitialized = 1,
     NotInitialized = 2,
-    Unauthorized = 3,
-    ProposalNotFound = 4,
-    ProposalClosed = 5,
-    InvalidVotingWindow = 6,
-    InvalidCredits = 7,
-    VoterNotRegistered = 8,
-    InsufficientVotingUnits = 9,
-    IdentityRequired = 10,
-    IdentityAlreadyClaimed = 11,
-    VoteSideMismatch = 12,
-    NotSecurityCouncil = 13,
-    CannotVeto = 14,
-    SecurityCouncilNotSet = 15,
-    InvalidExecutionThreshold = 16,
-    DuplicateAdmin = 17,
-    InsufficientApprovals = 18,
-    DelegationLoop = 19,
-    Overflow = 20,
-    QuorumNotMet = 21,
-    ProposalNotPassed = 22,
-    InvalidQuorum = 23,
-    QueueNotReady = 24,
-    QueueExpired = 25,
-    NotVetoGuardian = 26,
-    InvalidProposalState = 27,
+
+    // 100..=199: authorization / access control
+    Unauthorized = 100,
+    NotSecurityCouncil = 101,
+    CannotVeto = 102,
+    SecurityCouncilNotSet = 103,
+    InsufficientApprovals = 104,
+    NotVetoGuardian = 105,
+
+    // 200..=299: validation / input
+    InvalidVotingWindow = 200,
+    InvalidCredits = 201,
+    InsufficientVotingUnits = 202,
+    IdentityRequired = 203,
+    IdentityAlreadyClaimed = 204,
+    InvalidExecutionThreshold = 205,
+    DuplicateAdmin = 206,
+    DelegationLoop = 207,
+    InvalidQuorum = 208,
+    InvalidWeights = 209,
+
+    // 300..=399: voting / proposal state
+    ProposalNotFound = 300,
+    ProposalClosed = 301,
+    VoterNotRegistered = 302,
+    VoteSideMismatch = 303,
+    QuorumNotMet = 304,
+    ProposalNotPassed = 305,
+    QueueNotReady = 306,
+    QueueExpired = 307,
+    InvalidProposalState = 308,
+
+    // 400..=499: arithmetic
+    Overflow = 400,
+}
+
+/// Event emitted when the governance contract is initialized.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InitializedEvent {
+    pub admin: Address,
+    pub execution_threshold: u32,
+    pub min_voting_units: i128,
+    pub min_quorum: i128,
+}
+
+/// Event emitted when a proposal is created.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProposalCreatedEvent {
+    pub proposal_id: u32,
+    pub creator: Address,
+    pub voting_ends_at: u32,
+}
+
+/// Event emitted when a proposal is queued for execution.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProposalQueuedEvent {
+    pub proposal_id: u32,
+    pub eta: u32,
+}
+
+/// Event emitted when a proposal is executed.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProposalExecutedEvent {
+    pub proposal_id: u32,
+}
+
+/// Event emitted when a proposal is cancelled/closed.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProposalCancelledEvent {
+    pub proposal_id: u32,
+}
+
+/// Event emitted when a proposal is vetoed.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProposalVetoedEvent {
+    pub proposal_id: u32,
+    pub guardian: Address,
+}
+
+/// Event emitted when a proposal expires.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProposalExpiredEvent {
+    pub proposal_id: u32,
+}
+
+/// Event emitted when a vote is cast.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VoteCastEvent {
+    pub proposal_id: u32,
+    pub voter: Address,
+    pub support: u32,
+    pub credits_spent: i128,
+    pub votes_cast: i128,
+}
+
+/// Event emitted when the veto guardian (security council) is changed.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VetoGuardianChangedEvent {
+    pub guardian: Address,
+}
+
+/// Event emitted when the grace period is changed.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GracePeriodChangedEvent {
+    pub grace_period: u32,
 }
 
 #[contracttype]
@@ -265,7 +366,9 @@ fn resolve_delegate_at(env: &Env, voter: Address, ledger: u32) -> Result<Address
         let mut next = None;
         while index > 0 {
             index -= 1;
-            let (recorded_ledger, delegate) = checkpoints.get(index).unwrap();
+            let (recorded_ledger, delegate) = checkpoints
+                .get(index)
+                .ok_or(Error::DelegationLoop)?;
             if recorded_ledger <= ledger {
                 next = Some(delegate);
                 break;
@@ -415,6 +518,16 @@ impl GovernanceContract {
             .instance()
             .set(&DataKey::MinQuorum, &min_quorum);
 
+        env.events().publish(
+            (String::from_str(&env, "initialized"),),
+            InitializedEvent {
+                admin: admin.clone(),
+                execution_threshold,
+                min_voting_units,
+                min_quorum,
+            },
+        );
+
         Ok(())
     }
 
@@ -552,6 +665,10 @@ impl GovernanceContract {
         env.storage()
             .instance()
             .set(&DataKey::GracePeriod, &grace_period);
+        env.events().publish(
+            (String::from_str(&env, "grace_period_changed"),),
+            GracePeriodChangedEvent { grace_period },
+        );
         Ok(())
     }
 
@@ -564,6 +681,12 @@ impl GovernanceContract {
         env.storage()
             .instance()
             .set(&DataKey::VetoGuardian, &guardian);
+        env.events().publish(
+            (String::from_str(&env, "veto_guardian_changed"),),
+            VetoGuardianChangedEvent {
+                guardian: guardian.clone(),
+            },
+        );
         Ok(())
     }
 
@@ -633,6 +756,15 @@ impl GovernanceContract {
             .instance()
             .set(&DataKey::NextProposalId, &proposal_id.saturating_add(1));
 
+        env.events().publish(
+            (String::from_str(&env, "proposal_created"),),
+            ProposalCreatedEvent {
+                proposal_id,
+                creator: proposal.creator.clone(),
+                voting_ends_at,
+            },
+        );
+
         Ok(proposal)
     }
 
@@ -649,6 +781,10 @@ impl GovernanceContract {
         proposal.open = false;
         proposal.state = ProposalState::Cancelled;
         write_proposal(&env, &proposal);
+        env.events().publish(
+            (String::from_str(&env, "proposal_cancelled"),),
+            ProposalCancelledEvent { proposal_id },
+        );
         Ok(proposal)
     }
 
@@ -670,6 +806,10 @@ impl GovernanceContract {
         proposal.state = ProposalState::Queued;
         proposal.eta = eta;
         write_proposal(&env, &proposal);
+        env.events().publish(
+            (String::from_str(&env, "proposal_queued"),),
+            ProposalQueuedEvent { proposal_id, eta },
+        );
         Ok(proposal)
     }
 
@@ -685,6 +825,13 @@ impl GovernanceContract {
         }
         proposal.state = ProposalState::Vetoed;
         write_proposal(&env, &proposal);
+        env.events().publish(
+            (String::from_str(&env, "proposal_vetoed"),),
+            ProposalVetoedEvent {
+                proposal_id,
+                guardian: guardian.clone(),
+            },
+        );
         Ok(proposal)
     }
 
@@ -702,6 +849,10 @@ impl GovernanceContract {
         }
         proposal.state = ProposalState::Expired;
         write_proposal(&env, &proposal);
+        env.events().publish(
+            (String::from_str(&env, "proposal_expired"),),
+            ProposalExpiredEvent { proposal_id },
+        );
         Ok(proposal)
     }
 
@@ -740,6 +891,10 @@ impl GovernanceContract {
         proposal.open = false;
         proposal.state = ProposalState::Executed;
         write_proposal(&env, &proposal);
+        env.events().publish(
+            (String::from_str(&env, "proposal_executed"),),
+            ProposalExecutedEvent { proposal_id },
+        );
         Ok(proposal)
     }
 
@@ -871,10 +1026,21 @@ impl GovernanceContract {
         receipt.credits_spent = updated_credits;
         receipt.votes_cast = votes_after;
 
-        receipts.set(voter, receipt.clone());
+        receipts.set(voter.clone(), receipt.clone());
         proposal.voter_receipts = receipts;
 
         write_proposal(&env, &proposal);
+
+        env.events().publish(
+            (String::from_str(&env, "vote_cast"),),
+            VoteCastEvent {
+                proposal_id,
+                voter,
+                support: vote_support as u32,
+                credits_spent: receipt.credits_spent,
+                votes_cast: receipt.votes_cast,
+            },
+        );
 
         Ok(receipt)
     }
