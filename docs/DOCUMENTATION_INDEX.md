@@ -230,6 +230,19 @@ soroscope/
 - [ ] [VISUAL_GUIDE.md](VISUAL_GUIDE.md) - System flows
 - [ ] Existing test coverage validation
 
+## 📄 Contract READMEs
+
+Each contract documents its purpose, methods, auth, storage, events, tests,
+example invocations and security assumptions next to the code. Start new
+contract docs from the template.
+
+- **[contracts/README_TEMPLATE.md](../contracts/README_TEMPLATE.md)** - Template for new contract READMEs.
+- **[contracts/concentrated_amm/README.md](../contracts/concentrated_amm/README.md)** - Concentrated liquidity AMM (ticks, positions, swaps).
+- **[contracts/multi_yield_vault/README.md](../contracts/multi_yield_vault/README.md)** - Multi-pool yield aggregator vault.
+- **[contracts/timelocked_escrow/README.md](../contracts/timelocked_escrow/README.md)** - Timelocked, guardian-approved escrow.
+- **[contracts/cross_chain_payload/README.md](../contracts/cross_chain_payload/README.md)** - Cross-chain payload format and replay protection.
+- More: [governance](../contracts/governance/README.md), [liquidity_pool](../contracts/liquidity_pool/README.md), [hybrid_amm_lob](../contracts/hybrid_amm_lob/README.md), [cross_chain_verifier](../contracts/cross_chain_verifier/README.md), [emergency_guard](../contracts/emergency_guard/README.md), [token](../contracts/token/README.md).
+
 ## 📞 Getting Help
 
 1. **"How do I use it?"** → [IMPLEMENTATION_GUIDE.md](IMPLEMENTATION_GUIDE.md)

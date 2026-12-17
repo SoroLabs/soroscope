@@ -168,6 +168,8 @@ cargo test --locked -p liquidity_pool
 
 The resulting `.wasm` files will be located in `target/wasm32-unknown-unknown/release/`. You can upload these to the Web Dashboard for profiling. See [docs/development.md](docs/development.md) for the contract inventory and per-contract commands.
 
+New contract READMEs follow [contracts/README_TEMPLATE.md](contracts/README_TEMPLATE.md). Reference docs live next to the contracts: [concentrated_amm](contracts/concentrated_amm/README.md), [multi_yield_vault](contracts/multi_yield_vault/README.md), [timelocked_escrow](contracts/timelocked_escrow/README.md), [cross_chain_payload](contracts/cross_chain_payload/README.md), [governance](contracts/governance/README.md), [liquidity_pool](contracts/liquidity_pool/README.md), [cross_chain_verifier](contracts/cross_chain_verifier/README.md).
+
 ---
 
 
