@@ -560,10 +560,14 @@ export function ResourceHeatmap({ resourceCost, callGraph }: ResourceHeatmapProp
   }) {
     const clr = statusColor(pct);
     return (
-      <div className="flex flex-col items-center bg-slate-950/40 p-5 rounded-xl border border-slate-800/60 shadow-sm relative group hover:border-slate-700 transition-all duration-300">
-        <span className="absolute top-2 right-2 text-[10px] font-mono text-slate-500 uppercase tracking-widest">BUDGET</span>
+      <div
+        role="img"
+        aria-label={`${label}, ${sublabel}: ${pct.toFixed(1)}% of budget used`}
+        className="flex flex-col items-center bg-slate-950/40 p-5 rounded-xl border border-slate-800/60 shadow-sm relative group hover:border-slate-700 transition-all duration-300"
+      >
+        <span aria-hidden="true" className="absolute top-2 right-2 text-[10px] font-mono text-slate-500 uppercase tracking-widest">BUDGET</span>
         <div className="relative h-32 w-32 flex items-center justify-center mt-2">
-          <svg className="absolute inset-0 h-full w-full -rotate-90" viewBox="0 0 128 128">
+          <svg aria-hidden="true" className="absolute inset-0 h-full w-full -rotate-90" viewBox="0 0 128 128">
             <circle cx="64" cy="64" r="50" fill="transparent" stroke="#1e293b" strokeWidth="6" />
             <circle
               cx="64" cy="64" r="50" fill="transparent"
@@ -600,7 +604,11 @@ export function ResourceHeatmap({ resourceCost, callGraph }: ResourceHeatmapProp
   }
 
   return (
-    <div className="w-full bg-slate-900/90 backdrop-blur-2xl border border-slate-800 rounded-xl shadow-2xl p-6 relative overflow-hidden font-sans select-none">
+    <div
+      role="region"
+      aria-label="Resource execution analytics"
+      className="w-full bg-slate-900/90 backdrop-blur-2xl border border-slate-800 rounded-xl shadow-2xl p-6 relative overflow-hidden font-sans select-none"
+    >
       {/* Specular bevel */}
       <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/10 to-transparent pointer-events-none" />
       {/* Dot-grid background */}
@@ -622,10 +630,13 @@ export function ResourceHeatmap({ resourceCost, callGraph }: ResourceHeatmapProp
           </div>
         </div>
 
-        <div className="flex bg-slate-950/80 p-0.5 rounded-lg border border-slate-800/80 self-start md:self-auto shadow-inner">
+        <div role="tablist" aria-label="Resource analytics views" className="flex bg-slate-950/80 p-0.5 rounded-lg border border-slate-800/80 self-start md:self-auto shadow-inner">
           {tabs.map(tab => (
             <button
               key={tab.key}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === tab.key}
               onClick={() => setActiveTab(tab.key)}
               className={cn(
                 'px-3.5 py-1.5 rounded-md text-xs font-semibold uppercase tracking-wider transition-all duration-300 flex items-center gap-1.5',
@@ -642,7 +653,7 @@ export function ResourceHeatmap({ resourceCost, callGraph }: ResourceHeatmapProp
       </div>
 
       {/* ── Panels ─────────────────────────────────────────────────────────── */}
-      <div className="min-h-[280px] relative z-10">
+      <div role="tabpanel" aria-label={`${activeTab} view`} className="min-h-[280px] relative z-10">
 
         {/* Panel 1 — Circular Gauges */}
         {activeTab === 'gauges' && (
@@ -1565,6 +1576,8 @@ export function ResourceHeatmap({ resourceCost, callGraph }: ResourceHeatmapProp
                 {footprintItems.map((item, idx) => (
                   <button
                     key={`fp-${idx}`}
+                    type="button"
+                    aria-label={`Touched key ${formatKey(item.key)}: ${item.isWrite ? 'read-write' : 'read'}, ${formatBytes(item.sizeBytes)}, TTL ${item.ttl} ledgers`}
                     onMouseEnter={() => setHoveredKey(item.key)}
                     onMouseLeave={() => setHoveredKey(null)}
                     className={cn(
@@ -1593,6 +1606,40 @@ export function ResourceHeatmap({ resourceCost, callGraph }: ResourceHeatmapProp
             </div>
           </div>
         )}
+      </div>
+
+
+      {/* Screen-reader summary table fallback for the visualisations */}
+      <div className="sr-only">
+        <table>
+          <caption>Resource execution summary</caption>
+          <tbody>
+            <tr>
+              <th scope="row">CPU instructions</th>
+              <td>{cpuInstructions} ({cpuPct.toFixed(1)}% of 100M limit)</td>
+            </tr>
+            <tr>
+              <th scope="row">Memory (RAM)</th>
+              <td>{formatBytes(ramBytes)} ({ramPct.toFixed(1)}% of 40 MB limit)</td>
+            </tr>
+            <tr>
+              <th scope="row">Ledger reads</th>
+              <td>{formatBytes(ledgerReadBytes)} ({ioReadPct.toFixed(1)}% of 150 KB limit)</td>
+            </tr>
+            <tr>
+              <th scope="row">Ledger writes</th>
+              <td>{formatBytes(ledgerWriteBytes)} ({ioWritePct.toFixed(1)}% of 100 KB limit)</td>
+            </tr>
+            <tr>
+              <th scope="row">Transaction size</th>
+              <td>{formatBytes(txSizeBytes)} ({txSizePct.toFixed(1)}% of 70 KB limit)</td>
+            </tr>
+            <tr>
+              <th scope="row">Estimated fee</th>
+              <td>{costStroops.toLocaleString()} stroops</td>
+            </tr>
+          </tbody>
+        </table>
       </div>
 
       {/* ── Footer summary bar ──────────────────────────────────────────────── */}
