@@ -45,6 +45,38 @@ pub fn get_lp_fee_bps(e: Env) -> i128
 
 `DataKey::Admin` is the pool fee admin (may differ from guard admins after rotation). Use `set_fee`, `configure_fee_oracle`, `sync_fee_from_oracle`, and `execute_fee_update`.
 
+## Invariants, formulas, and assumptions
+
+These are the properties the contract is designed to uphold and the edge-case tests cover.
+
+### Core formulas
+
+- **Initial deposit shares**: `shares = floor(sqrt(amount_a * amount_b))` (geometric mean). Requires both amounts > 0.
+- **Subsequent deposit shares**: `shares = min(amount_a * total_shares / reserve_a, amount_b * total_shares / reserve_b)`. The min-ratio rule prevents minting "free" shares by over-supplying one side.
+- **Withdrawal amounts (gross)**: `amount_a = share_amount * reserve_a / total_shares`, `amount_b = share_amount * reserve_b / total_shares`.
+- **Exact-out swap input** (`get_amount_in` / `swap`): `in = ceil(reserve_in * out * 10_000 / ((reserve_out - out) * (10_000 - fee_bps)))`.
+- **Exact-in swap output** (`get_amount_out` / `swap_exact_in`): `out = in_after_fee * reserve_out / (reserve_in * 10_000 + in_after_fee)`, where `in_after_fee = amount_in * (10_000 - fee_bps)`.
+- **LP fee (deposit)**: `fee_shares = gross_shares * lp_fee_bps / 10_000`; user mints `gross_shares - fee_shares`. Full deposit remains in reserves, so fee value accrues to existing LPs.
+- **LP fee (withdrawal)**: `fee = gross_amount * lp_fee_bps / 10_000`; user receives `gross - lp_fee - jit_penalty`. Fees/penalties remain in reserves.
+- **JIT penalty**: if withdrawn within `MIN_HOLDING_PERIOD` ledgers of deposit, an extra `EARLY_WITHDRAWAL_PENALTY_BPS` is deducted from gross withdrawal amounts.
+
+### Invariants (tested)
+
+- **Reserve accounting**: `reserve_a/reserve_b` always match actual token balances held by the pool after deposits, swaps, and withdrawals.
+- **No value creation on full withdrawal (no fees)**: withdrawing 100% of shares returns the full reserves (subject to integer division).
+- **Proportionality**: withdrawals/deposits are proportional to reserves; rounding is floor-based and favors the pool.
+- **Constant product (swap)**: for a swap with fee, `k_after = reserve_a * reserve_b` is >= `k_before` (fees increase k). Exact reserve deltas equal `amount_in` / `amount_out`.
+- **Fee accounting**: swap fee stays in pool (k grows, output < no-fee output); LP deposit/withdraw fees and JIT penalty remain in reserves.
+- **Slippage bounds**: `swap_exact_in` reverts with `SlippageExceeded` when `amount_out < min_amount_out`; `swap` reverts when required input > `in_max`.
+- **Safety/edge cases**: zero/negative amounts rejected; swaps on empty/insufficient liquidity rejected; cannot drain full reserve via exact-out swap; low-liquidity rounding cannot overpay trader.
+
+### Assumptions
+
+- Token amounts and reserves fit within `i128` and intermediate products used by formulas do not overflow in expected ranges (checked/saturating arithmetic is used in critical paths).
+- Fees are in basis points with denominator 10,000; `fee_bps` is bounded by contract validation (`MAX_FEE_BPS` / `MAX_LP_FEE_BPS`).
+- Integer division floors toward zero. This leaves dust in favor of the pool (never the user).
+- `inspect_swap`/quotes are read-only snapshots; execution may differ if state changes before the transaction is applied.
+
 ## Swapping and slippage protection
 
 The pool exposes both swap directions. Which one you use decides which side you

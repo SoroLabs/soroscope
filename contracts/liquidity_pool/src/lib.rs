@@ -8,6 +8,8 @@ use soroban_sdk::{
 #[cfg(test)]
 mod fuzz_test;
 #[cfg(test)]
+mod invariant_test;
+#[cfg(test)]
 mod reentrancy_test;
 #[cfg(test)]
 mod test;
@@ -808,6 +810,9 @@ impl LiquidityPool {
         let mut pool = load_pool(&e)?;
         let old_fee = pool.fee_bps;
         pool.fee_bps = fee_bps;
+        // Keep manual fee authoritative for quoting/swaps when no oracle-driven
+        // volatility tier is active; oracle sync can still schedule/apply updates.
+        pool.base_fee_bps = fee_bps;
         save_pool(&e, &pool);
         e.events().publish(
             (Symbol::new(&e, "fee_changed"), admin.clone()),
