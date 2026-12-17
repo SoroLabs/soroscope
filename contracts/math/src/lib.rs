@@ -3,6 +3,22 @@ use soroban_sdk::{contract, contractimpl, contracttype, Env};
 
 pub use soroscope_error_codes::ContractError as MathError;
 
+/// Error codes returned by the math contract.
+///
+/// All math operations return a typed [`MathError`] instead of panicking.
+/// The codes follow the shared `soroscope_error_codes::ContractError`
+/// convention; the math contract uses the following subset:
+///
+/// | Variant            | Meaning                                              |
+/// |--------------------|------------------------------------------------------|
+/// | `InvalidInput`     | Domain error (e.g. `ln`/`sqrt` of a non-positive value, negative base for `pow`) |
+/// | `DivisionByZero`   | Divisor is zero                                      |
+/// | `Overflow`         | Result or intermediate product outside the `i128` range |
+///
+/// Error code ranges are documented in `soroscope_error_codes`; math errors
+/// live in the arithmetic range and are never returned as raw panics.
+pub const MATH_ERROR_RANGE: &str = "soroscope_error_codes::ContractError (arithmetic range)";
+
 #[contracttype]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
 pub struct Fixed(pub i128);
@@ -658,5 +674,129 @@ mod test {
         assert_eq!(pow_wad(-2 * WAD, 3), Ok(-8 * WAD));
         assert_eq!(pow_wad(-2 * WAD, 2), Ok(4 * WAD));
         assert_eq!(pow_wad(i128::MAX, 2), Err(MathError::Overflow));
+    }
+
+    /// Deterministic pseudo-random generator used by the property tests so
+    /// they run in `no_std` without pulling in an external proptest crate.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn new(seed: u64) -> Self {
+            Lcg(seed)
+        }
+
+        fn next_u64(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            self.0
+        }
+
+        /// Returns a value in `[-bound, bound]`.
+        fn next_signed(&mut self, bound: i128) -> i128 {
+            let span = (bound as u128) * 2 + 1;
+            let v = (self.next_u64() as u128) % span;
+            v as i128 - bound
+        }
+    }
+
+    #[test]
+    fn prop_wad_mul_div_round_trip_bounds() {
+        let mut rng = Lcg::new(0x5EED_1234);
+        for _ in 0..2_000 {
+            let a = rng.next_signed(1_000 * WAD);
+            let b = rng.next_signed(1_000 * WAD);
+            if b == 0 {
+                assert_eq!(wad_div(a, b), Err(MathError::DivisionByZero));
+                continue;
+            }
+            let q = wad_div(a, b).unwrap();
+            // Round-trip: (a / b) * b is within one unit of a.
+            let back = wad_mul(q, b).unwrap();
+            let diff = (back - a).abs();
+            assert!(diff <= b.abs().max(1), "round-trip drift too large");
+        }
+    }
+
+    #[test]
+    fn prop_wad_mul_sign_and_non_negative() {
+        let mut rng = Lcg::new(0xC0FF_EE00);
+        for _ in 0..2_000 {
+            let a = rng.next_signed(1_000 * WAD).abs();
+            let b = rng.next_signed(1_000 * WAD).abs();
+            let product = wad_mul(a, b).unwrap();
+            assert!(product >= 0, "product of non-negative values must be non-negative");
+            // Commutativity.
+            assert_eq!(product, wad_mul(b, a).unwrap());
+        }
+    }
+
+    #[test]
+    fn prop_mul_div_down_up_ordering() {
+        let mut rng = Lcg::new(0xABCD_9876);
+        for _ in 0..2_000 {
+            let x = rng.next_signed(1_000_000);
+            let y = rng.next_signed(1_000_000);
+            let d = rng.next_signed(1_000_000);
+            if d == 0 {
+                assert_eq!(mul_div_down(x, y, d), Err(MathError::DivisionByZero));
+                assert_eq!(mul_div_up(x, y, d), Err(MathError::DivisionByZero));
+                continue;
+            }
+            let down = mul_div_down(x, y, d).unwrap();
+            let up = mul_div_up(x, y, d).unwrap();
+            assert!(down <= up, "down must never exceed up");
+            assert!(up - down <= 1, "up and down differ by at most one");
+        }
+    }
+
+    #[test]
+    fn prop_sqrt_invariant() {
+        let mut rng = Lcg::new(0x1357_9BDF);
+        for _ in 0..2_000 {
+            let v = rng.next_signed(i128::MAX / 2).abs();
+            let root = sqrt(v).unwrap();
+            assert!(root >= 0);
+            assert!(root.checked_mul(root).map_or(true, |sq| sq <= v));
+            if let Some(next) = root.checked_add(1) {
+                if let Some(sq) = next.checked_mul(next) {
+                    assert!(sq > v);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn prop_overflow_and_underflow_are_typed_errors() {
+        let mut rng = Lcg::new(0x2468_ACE0);
+        for _ in 0..1_000 {
+            let a = rng.next_signed(i128::MAX / 4);
+            let b = rng.next_signed(i128::MAX / 4);
+            // Any result must be Ok or a typed error, never a panic.
+            let _ = wad_mul(a, b);
+            let _ = wad_div(a, b);
+            let _ = ray_mul(a, b);
+            let _ = ray_div(a, b);
+            let _ = mul_div_down(a, b, 1);
+            let _ = mul_div_up(a, b, 1);
+        }
+        // Explicit overflow/underflow boundaries.
+        assert_eq!(wad_mul(i128::MAX, 2 * WAD), Err(MathError::Overflow));
+        assert_eq!(wad_mul(i128::MIN, WAD), Err(MathError::Overflow));
+        assert_eq!(mul_div_down(i128::MIN, 1, -1), Err(MathError::Overflow));
+        assert_eq!(pow_wad(i128::MAX, 2), Err(MathError::Overflow));
+    }
+
+    #[test]
+    fn prop_division_by_zero_always_typed() {
+        let mut rng = Lcg::new(0xDEAD_BEEF);
+        for _ in 0..500 {
+            let a = rng.next_signed(1_000 * WAD);
+            assert_eq!(wad_div(a, 0), Err(MathError::DivisionByZero));
+            assert_eq!(ray_div(a, 0), Err(MathError::DivisionByZero));
+            assert_eq!(mul_div_down(a, a, 0), Err(MathError::DivisionByZero));
+            assert_eq!(mul_div_up(a, a, 0), Err(MathError::DivisionByZero));
+        }
     }
 }

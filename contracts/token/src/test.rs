@@ -1,4 +1,4 @@
-use crate::contract::{Token, TokenClient, BurnEvent};
+use crate::contract::{Token, TokenClient, BurnEvent, TokenError};
 use emergency_guard::{GuardError, PauseType};
 use soroban_sdk::{testutils::Address as _, Address, Env, String, Symbol, vec, Vec, IntoVal, TryIntoVal};
 
@@ -93,9 +93,10 @@ fn test_pause_minting_blocks_mint_only() {
 
     // Mint should now fail because PauseType::MINT is set in the bitmask.
     let result = client.try_mint(&user, &100);
-    assert!(
-        result.is_err(),
-        "mint should fail when PauseType::MINT is set"
+    assert_eq!(
+        result,
+        Err(Ok(TokenError::OperationPaused)),
+        "mint should fail with OperationPaused when PauseType::MINT is set"
     );
 
     // Transfers are NOT paused — they should still work.
@@ -156,9 +157,10 @@ fn test_pause_transfers_blocks_transfer_only() {
 
     // Transfer should fail.
     let result = client.try_transfer(&user, &user2, &100);
-    assert!(
-        result.is_err(),
-        "transfer should fail when transfers are paused"
+    assert_eq!(
+        result,
+        Err(Ok(TokenError::OperationPaused)),
+        "transfer should fail with OperationPaused when transfers are paused"
     );
 
     // Minting is NOT paused — it should work.
@@ -197,7 +199,11 @@ fn test_pause_burning_blocks_burn() {
 
     // Burn should fail.
     let result = client.try_burn(&user, &100);
-    assert!(result.is_err(), "burn should fail when burning is paused");
+    assert_eq!(
+        result,
+        Err(Ok(TokenError::OperationPaused)),
+        "burn should fail with OperationPaused when burning is paused"
+    );
 
     // Unpause and verify burn works again.
     client.guard_pause(&admin, &PauseType::BURN, &false);
@@ -231,9 +237,10 @@ fn test_guard_pause_blocks_transfer_until_resume() {
 
     // Transfer should fail.
     let result = client.try_transfer(&user, &user2, &100);
-    assert!(
-        result.is_err(),
-        "transfer should fail when transfers are paused"
+    assert_eq!(
+        result,
+        Err(Ok(TokenError::OperationPaused)),
+        "transfer should fail with OperationPaused when transfers are paused"
     );
 
     // Minting is NOT paused — still works.
@@ -265,7 +272,11 @@ fn test_emergency_pause_blocks_mint_and_burn_until_resume() {
 
     // Burn should fail.
     let result = client.try_burn(&user, &100);
-    assert!(result.is_err(), "burn should fail when burning is paused");
+    assert_eq!(
+        result,
+        Err(Ok(TokenError::OperationPaused)),
+        "burn should fail with OperationPaused when burning is paused"
+    );
 
     // Resume burning.
     client.resume_burning(&admin);
@@ -301,16 +312,19 @@ fn test_emergency_pause_all_freezes_everything() {
     client.emergency_pause_all(&approvers);
 
     // Confirm all operations are blocked.
-    assert!(
-        client.try_mint(&user2, &100).is_err(),
+    assert_eq!(
+        client.try_mint(&user2, &100),
+        Err(Ok(TokenError::OperationPaused)),
         "mint should be paused"
     );
-    assert!(
-        client.try_transfer(&user, &user2, &50).is_err(),
+    assert_eq!(
+        client.try_transfer(&user, &user2, &50),
+        Err(Ok(TokenError::OperationPaused)),
         "transfer should be paused"
     );
-    assert!(
-        client.try_burn(&user, &50).is_err(),
+    assert_eq!(
+        client.try_burn(&user, &50),
+        Err(Ok(TokenError::OperationPaused)),
         "burn should be paused"
     );
 
@@ -349,16 +363,19 @@ fn test_guard_admin_management() {
     client.emergency_pause_all(&approvers);
 
     // Confirm all operations are blocked.
-    assert!(
-        client.try_mint(&user2, &100).is_err(),
+    assert_eq!(
+        client.try_mint(&user2, &100),
+        Err(Ok(TokenError::OperationPaused)),
         "mint should be paused"
     );
-    assert!(
-        client.try_transfer(&user, &user2, &50).is_err(),
+    assert_eq!(
+        client.try_transfer(&user, &user2, &50),
+        Err(Ok(TokenError::OperationPaused)),
         "transfer should be paused"
     );
-    assert!(
-        client.try_burn(&user, &50).is_err(),
+    assert_eq!(
+        client.try_burn(&user, &50),
+        Err(Ok(TokenError::OperationPaused)),
         "burn should be paused"
     );
 
@@ -540,4 +557,421 @@ fn test_burn_from_emits_event() {
     assert_eq!(burn_event.burner, spender);
     assert_eq!(burn_event.target_account, user);
     assert_eq!(burn_event.amount, 300);
+}
+
+// ── Typed Error Code Tests (#1608) ────────────────────────────────────────────
+
+#[test]
+fn test_supply_cap_exceeded_returns_typed_error() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let contract_id = env.register(Token, ());
+    let client = TokenClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let user = Address::generate(&env);
+
+    client.initialize(
+        &admin,
+        &7,
+        &String::from_str(&env, "Capped Token"),
+        &String::from_str(&env, "CAP"),
+    );
+
+    // Set a supply cap of 1000.
+    client.set_supply_cap(&admin, &1000);
+
+    // Minting up to the cap succeeds.
+    client.mint(&user, &1000);
+    assert_eq!(client.balance(&user), 1000);
+
+    // Minting beyond the cap fails with the typed error.
+    let result = client.try_mint(&user, &1);
+    assert_eq!(
+        result,
+        Err(Ok(TokenError::SupplyCapExceeded)),
+        "mint beyond supply cap should return SupplyCapExceeded"
+    );
+}
+
+#[test]
+fn test_frozen_account_returns_typed_error() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let contract_id = env.register(Token, ());
+    let client = TokenClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let user = Address::generate(&env);
+    let user2 = Address::generate(&env);
+
+    client.initialize(
+        &admin,
+        &7,
+        &String::from_str(&env, "Frozen Token"),
+        &String::from_str(&env, "FRZ"),
+    );
+    client.mint(&user, &1000);
+
+    // Freeze the sender.
+    client.freeze(&admin, &user);
+
+    // Transfer from a frozen account fails with the typed error.
+    let result = client.try_transfer(&user, &user2, &100);
+    assert_eq!(
+        result,
+        Err(Ok(TokenError::AccountFrozen)),
+        "transfer from frozen account should return AccountFrozen"
+    );
+
+    // Unfreeze and verify transfer works again.
+    client.unfreeze(&admin, &user);
+    client.transfer(&user, &user2, &100);
+    assert_eq!(client.balance(&user2), 100);
+}
+
+#[test]
+fn test_insufficient_balance_returns_typed_error() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let contract_id = env.register(Token, ());
+    let client = TokenClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let user = Address::generate(&env);
+    let user2 = Address::generate(&env);
+
+    client.initialize(
+        &admin,
+        &7,
+        &String::from_str(&env, "Test Token"),
+        &String::from_str(&env, "TEST"),
+    );
+    client.mint(&user, &50);
+
+    let result = client.try_transfer(&user, &user2, &100);
+    assert_eq!(
+        result,
+        Err(Ok(TokenError::InsufficientBalance)),
+        "transfer exceeding balance should return InsufficientBalance"
+    );
+}
+
+#[test]
+fn test_insufficient_allowance_returns_typed_error() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let contract_id = env.register(Token, ());
+    let client = TokenClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let user = Address::generate(&env);
+    let spender = Address::generate(&env);
+    let recipient = Address::generate(&env);
+
+    client.initialize(
+        &admin,
+        &7,
+        &String::from_str(&env, "Test Token"),
+        &String::from_str(&env, "TEST"),
+    );
+    client.mint(&user, &1000);
+    client.approve(&user, &spender, &100, &200);
+
+    let result = client.try_transfer_from(&spender, &user, &recipient, &200);
+    assert_eq!(
+        result,
+        Err(Ok(TokenError::InsufficientAllowance)),
+        "transfer_from exceeding allowance should return InsufficientAllowance"
+    );
+}
+
+// ── Event Publication Tests (#1609) ───────────────────────────────────────────
+
+fn has_event(env: &Env, contract_id: &Address, name: &str) -> bool {
+    let expected = Symbol::new(env, name);
+    env.events().all().iter().any(|(c_id, topics, _)| {
+        c_id == contract_id
+            && topics.len() >= 1
+            && topics.get(0).unwrap() == expected.clone().into_val(env)
+    })
+}
+
+#[test]
+fn test_initialize_emits_event() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let contract_id = env.register(Token, ());
+    let client = TokenClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+
+    client.initialize(
+        &admin,
+        &7,
+        &String::from_str(&env, "Event Token"),
+        &String::from_str(&env, "EVT"),
+    );
+
+    assert!(
+        has_event(&env, &contract_id, "initialize"),
+        "initialize should emit an event"
+    );
+}
+
+#[test]
+fn test_mint_emits_event() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let contract_id = env.register(Token, ());
+    let client = TokenClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let user = Address::generate(&env);
+
+    client.initialize(
+        &admin,
+        &7,
+        &String::from_str(&env, "Event Token"),
+        &String::from_str(&env, "EVT"),
+    );
+
+    client.mint(&user, &500);
+
+    assert!(
+        has_event(&env, &contract_id, "mint"),
+        "mint should emit an event"
+    );
+}
+
+#[test]
+fn test_transfer_emits_event() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let contract_id = env.register(Token, ());
+    let client = TokenClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let user = Address::generate(&env);
+    let user2 = Address::generate(&env);
+
+    client.initialize(
+        &admin,
+        &7,
+        &String::from_str(&env, "Event Token"),
+        &String::from_str(&env, "EVT"),
+    );
+    client.mint(&user, &500);
+
+    client.transfer(&user, &user2, &100);
+
+    assert!(
+        has_event(&env, &contract_id, "transfer"),
+        "transfer should emit an event"
+    );
+}
+
+#[test]
+fn test_set_admin_emits_event() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let contract_id = env.register(Token, ());
+    let client = TokenClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let new_admin = Address::generate(&env);
+
+    client.initialize(
+        &admin,
+        &7,
+        &String::from_str(&env, "Event Token"),
+        &String::from_str(&env, "EVT"),
+    );
+
+    client.set_admin(&new_admin);
+
+    assert!(
+        has_event(&env, &contract_id, "set_admin"),
+        "set_admin should emit an event"
+    );
+}
+
+#[test]
+fn test_pause_emits_event() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let contract_id = env.register(Token, ());
+    let client = TokenClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+
+    client.initialize(
+        &admin,
+        &7,
+        &String::from_str(&env, "Event Token"),
+        &String::from_str(&env, "EVT"),
+    );
+
+    client.pause_transfers(&admin);
+
+    assert!(
+        has_event(&env, &contract_id, "pause"),
+        "pause should emit an event"
+    );
+}
+
+// ── Access Control Negative Tests (#1610) ─────────────────────────────────────
+
+#[test]
+fn test_unauthorized_mint_fails() {
+    let env = Env::default();
+
+    let contract_id = env.register(Token, ());
+    let client = TokenClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let attacker = Address::generate(&env);
+
+    client.initialize(
+        &admin,
+        &7,
+        &String::from_str(&env, "Auth Token"),
+        &String::from_str(&env, "AUTH"),
+    );
+
+    // No auth mocked: mint must fail.
+    let result = client.try_mint(&attacker, &100);
+    assert!(result.is_err(), "unauthorized mint must fail");
+}
+
+#[test]
+fn test_unauthorized_set_admin_fails() {
+    let env = Env::default();
+
+    let contract_id = env.register(Token, ());
+    let client = TokenClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let attacker = Address::generate(&env);
+
+    client.initialize(
+        &admin,
+        &7,
+        &String::from_str(&env, "Auth Token"),
+        &String::from_str(&env, "AUTH"),
+    );
+
+    let result = client.try_set_admin(&attacker);
+    assert!(result.is_err(), "unauthorized set_admin must fail");
+}
+
+#[test]
+fn test_unauthorized_pause_fails() {
+    let env = Env::default();
+
+    let contract_id = env.register(Token, ());
+    let client = TokenClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+
+    client.initialize(
+        &admin,
+        &7,
+        &String::from_str(&env, "Auth Token"),
+        &String::from_str(&env, "AUTH"),
+    );
+
+    let result = client.try_pause_transfers(&admin);
+    assert!(result.is_err(), "unauthorized pause must fail");
+}
+
+#[test]
+fn test_unauthorized_freeze_fails() {
+    let env = Env::default();
+
+    let contract_id = env.register(Token, ());
+    let client = TokenClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let user = Address::generate(&env);
+
+    client.initialize(
+        &admin,
+        &7,
+        &String::from_str(&env, "Auth Token"),
+        &String::from_str(&env, "AUTH"),
+    );
+
+    let result = client.try_freeze(&admin, &user);
+    assert!(result.is_err(), "unauthorized freeze must fail");
+}
+
+#[test]
+fn test_set_admin_transfers_privileges() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let contract_id = env.register(Token, ());
+    let client = TokenClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let new_admin = Address::generate(&env);
+    let user = Address::generate(&env);
+
+    client.initialize(
+        &admin,
+        &7,
+        &String::from_str(&env, "Auth Token"),
+        &String::from_str(&env, "AUTH"),
+    );
+
+    client.set_admin(&new_admin);
+
+    // Guard admin should now be the new admin.
+    let guard_admins = client.get_guard_admins();
+    assert_eq!(guard_admins.len(), 1);
+    assert_eq!(guard_admins.get(0).unwrap(), new_admin);
+
+    // New admin can mint.
+    client.mint(&user, &100);
+    assert_eq!(client.balance(&user), 100);
+}
+
+#[test]
+fn test_renounce_admin_removes_privileges() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let contract_id = env.register(Token, ());
+    let client = TokenClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let user = Address::generate(&env);
+
+    client.initialize(
+        &admin,
+        &7,
+        &String::from_str(&env, "Auth Token"),
+        &String::from_str(&env, "AUTH"),
+    );
+
+    // Renounce admin role.
+    client.renounce_admin();
+
+    // Guard admin list should be empty after renounce.
+    let guard_admins = client.get_guard_admins();
+    assert_eq!(guard_admins.len(), 0);
+
+    // Minting should now fail since no admin remains.
+    let result = client.try_mint(&user, &100);
+    assert!(result.is_err(), "mint must fail after admin renounced");
 }

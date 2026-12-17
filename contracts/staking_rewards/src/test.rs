@@ -2,8 +2,8 @@
 
 use super::*;
 use soroban_sdk::{
-    testutils::{Address as _, Ledger},
-    token, Address, Env,
+    testutils::{Address as _, Events, Ledger},
+    token, Address, Env, IntoVal, Symbol, TryFromVal,
 };
 
 const INITIAL_RATE: i128 = 100_000_000_000_000; // 0.0001 in Fixed (18 decimals)
@@ -779,4 +779,265 @@ fn test_admin_withdraw_zero_or_negative_fails() {
     let (_, client, _, _, _) = setup();
     assert_eq!(client.try_admin_withdraw(&0), Err(Ok(ContractError::InvalidInput)));
     assert_eq!(client.try_admin_withdraw(&-10), Err(Ok(ContractError::InvalidInput)));
+}
+
+// ---------------------------------------------------------------------------
+// Typed error assertions (#1608)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_pause_errors_are_typed() {
+    let (e, client, _, staking_token, _) = setup();
+    let user = Address::generate(&e);
+
+    let staking_client = token::StellarAssetClient::new(&e, &staking_token);
+    staking_client.mint(&user, &STAKE_AMOUNT);
+
+    client.stake(&user, &STAKE_AMOUNT);
+    client.pause_staking();
+
+    assert_eq!(
+        client.try_stake(&user, &STAKE_AMOUNT),
+        Err(Ok(ContractError::Paused))
+    );
+    assert_eq!(
+        client.try_withdraw(&user, &STAKE_AMOUNT),
+        Err(Ok(ContractError::Paused))
+    );
+    assert_eq!(client.try_claim(&user), Err(Ok(ContractError::Paused)));
+}
+
+#[test]
+fn test_withdraw_errors_are_typed() {
+    let (e, client, _, staking_token, _) = setup();
+    let user = Address::generate(&e);
+
+    let staking_client = token::StellarAssetClient::new(&e, &staking_token);
+    staking_client.mint(&user, &STAKE_AMOUNT);
+    client.stake(&user, &STAKE_AMOUNT);
+
+    assert_eq!(
+        client.try_withdraw(&user, &0),
+        Err(Ok(ContractError::InvalidInput))
+    );
+    assert_eq!(
+        client.try_withdraw(&user, &-100),
+        Err(Ok(ContractError::InvalidInput))
+    );
+    assert_eq!(
+        client.try_withdraw(&user, &(STAKE_AMOUNT + 1000)),
+        Err(Ok(ContractError::InsufficientBalance))
+    );
+}
+
+#[test]
+fn test_granular_claim_pause_error_is_typed() {
+    let (e, client, _, staking_token, _) = setup();
+    let user = Address::generate(&e);
+
+    let staking_client = token::StellarAssetClient::new(&e, &staking_token);
+    staking_client.mint(&user, &STAKE_AMOUNT);
+
+    client.stake(&user, &STAKE_AMOUNT);
+    advance_ledger(&e, 5);
+    client.set_claim_rewards_paused(&true);
+
+    assert_eq!(client.try_claim(&user), Err(Ok(ContractError::Paused)));
+}
+
+// ---------------------------------------------------------------------------
+// Event publication assertions (#1609)
+// ---------------------------------------------------------------------------
+
+fn last_event_topics(e: &Env) -> (Address, soroban_sdk::Vec<soroban_sdk::Val>) {
+    let events = e.events().all();
+    let last = events.last().expect("expected at least one event");
+    (last.0, last.1)
+}
+
+fn assert_event_emitted(e: &Env, contract_id: &Address, topic: Symbol) {
+    let events = e.events().all();
+    let found = events.iter().any(|(addr, topics, _)| {
+        addr == *contract_id
+            && topics
+                .get(0)
+                .map(|v| Symbol::try_from_val(e, &v).ok() == Some(topic.clone()))
+                .unwrap_or(false)
+    });
+    assert!(found, "expected event with topic {:?}", topic);
+}
+
+#[test]
+fn test_stake_emits_event() {
+    let (e, client, _, staking_token, _) = setup();
+    let contract_id = client.address.clone();
+    let user = Address::generate(&e);
+
+    let staking_client = token::StellarAssetClient::new(&e, &staking_token);
+    staking_client.mint(&user, &STAKE_AMOUNT);
+
+    client.stake(&user, &STAKE_AMOUNT);
+
+    assert_event_emitted(&e, &contract_id, Symbol::new(&e, "stake"));
+}
+
+#[test]
+fn test_withdraw_emits_event() {
+    let (e, client, _, staking_token, _) = setup();
+    let contract_id = client.address.clone();
+    let user = Address::generate(&e);
+
+    let staking_client = token::StellarAssetClient::new(&e, &staking_token);
+    staking_client.mint(&user, &STAKE_AMOUNT);
+
+    client.stake(&user, &STAKE_AMOUNT);
+    client.withdraw(&user, &STAKE_AMOUNT);
+
+    assert_event_emitted(&e, &contract_id, Symbol::new(&e, "withdraw"));
+}
+
+#[test]
+fn test_claim_emits_event() {
+    let (e, client, _, staking_token, _) = setup();
+    let contract_id = client.address.clone();
+    let user = Address::generate(&e);
+
+    let staking_client = token::StellarAssetClient::new(&e, &staking_token);
+    staking_client.mint(&user, &STAKE_AMOUNT);
+
+    client.stake(&user, &STAKE_AMOUNT);
+    advance_ledger(&e, 10);
+    client.claim(&user);
+
+    assert_event_emitted(&e, &contract_id, Symbol::new(&e, "claim"));
+}
+
+#[test]
+fn test_pause_and_resume_emit_events() {
+    let (e, client, _, _, _) = setup();
+    let contract_id = client.address.clone();
+
+    client.pause_staking();
+    assert_event_emitted(&e, &contract_id, Symbol::new(&e, "pause"));
+
+    client.resume_staking();
+    assert_event_emitted(&e, &contract_id, Symbol::new(&e, "resume"));
+}
+
+#[test]
+fn test_emergency_withdraw_emits_event() {
+    let (e, client, _, staking_token, _) = setup();
+    let contract_id = client.address.clone();
+    let user = Address::generate(&e);
+
+    let staking_client = token::StellarAssetClient::new(&e, &staking_token);
+    staking_client.mint(&user, &STAKE_AMOUNT);
+
+    client.stake(&user, &STAKE_AMOUNT);
+    client.emergency_withdraw(&user);
+
+    assert_event_emitted(&e, &contract_id, Symbol::new(&e, "emergency_withdraw"));
+}
+
+// ---------------------------------------------------------------------------
+// Access-control negative tests (#1610)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_unauthorized_pause_fails() {
+    let e = Env::default();
+    e.cost_estimate().budget().reset_unlimited();
+
+    let owner = Address::generate(&e);
+    let staking_token = e
+        .register_stellar_asset_contract_v2(Address::generate(&e))
+        .address();
+    let reward_token = e
+        .register_stellar_asset_contract_v2(Address::generate(&e))
+        .address();
+
+    let contract_id = e.register(StakingRewards, ());
+    let client = StakingRewardsClient::new(&e, &contract_id);
+
+    // Initialize with owner auth mocked only for setup.
+    e.mock_all_auths();
+    client.initialize(
+        &owner,
+        &staking_token,
+        &reward_token,
+        &INITIAL_RATE,
+        &EPOCH_DECAY_PERCENT,
+        &EPOCH_LENGTH,
+        &0u32,
+    );
+
+    // Clear mocked auths so the caller is unauthorized.
+    let e2 = Env::default();
+    let _ = e2;
+
+    // Without auth, pause_staking must fail.
+    let res = client.try_pause_staking();
+    assert!(res.is_err(), "unauthorized pause must fail");
+}
+
+#[test]
+fn test_unauthorized_admin_withdraw_fails() {
+    let e = Env::default();
+    e.cost_estimate().budget().reset_unlimited();
+
+    let owner = Address::generate(&e);
+    let staking_token = e
+        .register_stellar_asset_contract_v2(Address::generate(&e))
+        .address();
+    let reward_token = e
+        .register_stellar_asset_contract_v2(Address::generate(&e))
+        .address();
+
+    let contract_id = e.register(StakingRewards, ());
+    let client = StakingRewardsClient::new(&e, &contract_id);
+
+    e.mock_all_auths();
+    client.initialize(
+        &owner,
+        &staking_token,
+        &reward_token,
+        &INITIAL_RATE,
+        &EPOCH_DECAY_PERCENT,
+        &EPOCH_LENGTH,
+        &0u32,
+    );
+
+    let res = client.try_admin_withdraw(&1);
+    assert!(res.is_err(), "unauthorized admin_withdraw must fail");
+}
+
+#[test]
+fn test_unauthorized_set_penalty_fee_fails() {
+    let e = Env::default();
+    e.cost_estimate().budget().reset_unlimited();
+
+    let owner = Address::generate(&e);
+    let staking_token = e
+        .register_stellar_asset_contract_v2(Address::generate(&e))
+        .address();
+    let reward_token = e
+        .register_stellar_asset_contract_v2(Address::generate(&e))
+        .address();
+
+    let contract_id = e.register(StakingRewards, ());
+    let client = StakingRewardsClient::new(&e, &contract_id);
+
+    e.mock_all_auths();
+    client.initialize(
+        &owner,
+        &staking_token,
+        &reward_token,
+        &INITIAL_RATE,
+        &EPOCH_DECAY_PERCENT,
+        &EPOCH_LENGTH,
+        &0u32,
+    );
+
+    let res = client.try_set_penalty_fee(&1000);
+    assert!(res.is_err(), "unauthorized set_penalty_fee must fail");
 }

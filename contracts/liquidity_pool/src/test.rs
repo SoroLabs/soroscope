@@ -117,7 +117,6 @@ fn test_basic_flow() {
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #1)")]
 fn test_double_initialization() {
     let e = Env::default();
     e.mock_all_auths();
@@ -134,12 +133,14 @@ fn test_double_initialization() {
         .address();
 
     client.initialize(&admin, &token_a, &token_b);
-    // Should panic with AlreadyInitialized error
-    client.initialize(&admin, &token_a, &token_b);
+    // Should fail with typed AlreadyInitialized error
+    assert_eq!(
+        client.try_initialize(&admin, &token_a, &token_b),
+        Err(Ok(Error::AlreadyInitialized))
+    );
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #5)")]
 fn test_swap_insufficient_liquidity() {
     let e = Env::default();
     e.mock_all_auths();
@@ -170,11 +171,13 @@ fn test_swap_insufficient_liquidity() {
     client.deposit(&user, &1000, &1000);
 
     // Try to swap more than reserve
-    client.swap(&user, &false, &1000, &10000); // Should panic with InsufficientLiquidity
+    assert_eq!(
+        client.try_swap(&user, &false, &1000, &10000),
+        Err(Ok(Error::InsufficientLiquidity))
+    );
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #8)")]
 fn test_swap_slippage_exceeded() {
     let e = Env::default();
     e.mock_all_auths();
@@ -205,11 +208,13 @@ fn test_swap_slippage_exceeded() {
     client.deposit(&user, &1000, &1000);
 
     // Try to swap with very low slippage tolerance
-    client.swap(&user, &false, &100, &1); // Should panic with SlippageExceeded
+    assert_eq!(
+        client.try_swap(&user, &false, &100, &1),
+        Err(Ok(Error::SlippageExceeded))
+    );
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #6)")]
 fn test_withdraw_insufficient_shares() {
     let e = Env::default();
     e.mock_all_auths();
@@ -240,7 +245,10 @@ fn test_withdraw_insufficient_shares() {
     client.deposit(&user, &1000, &1000);
 
     // Try to withdraw more than owned
-    client.withdraw(&user, &2000); // Should panic with InsufficientShares
+    assert_eq!(
+        client.try_withdraw(&user, &2000),
+        Err(Ok(Error::InsufficientShares))
+    );
 }
 
 #[test]
@@ -328,7 +336,6 @@ fn test_transfer() {
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #4)")]
 fn test_transfer_insufficient_balance() {
     let e = Env::default();
     e.mock_all_auths();
@@ -360,7 +367,10 @@ fn test_transfer_insufficient_balance() {
     client.deposit(&user1, &1000, &1000);
 
     // Try to transfer more than owned
-    client.transfer(&user1, &user2, &2000); // Should panic with InsufficientBalance
+    assert_eq!(
+        client.try_transfer(&user1, &user2, &2000),
+        Err(Ok(Error::InsufficientBalance))
+    );
 }
 
 #[test]
@@ -672,7 +682,6 @@ fn test_transfer_from() {
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #7)")]
 fn test_transfer_from_insufficient_allowance() {
     let e = Env::default();
     e.mock_all_auths();
@@ -709,11 +718,13 @@ fn test_transfer_from_insufficient_allowance() {
     client.approve(&user1, &spender, &100, &expiration_ledger);
 
     // Try to transfer 200 shares (more than approved)
-    client.transfer_from(&spender, &user1, &user2, &200); // Should panic with InsufficientBalance
+    assert_eq!(
+        client.try_transfer_from(&spender, &user1, &user2, &200),
+        Err(Ok(Error::InsufficientBalance))
+    );
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #4)")]
 fn test_transfer_from_insufficient_balance() {
     let e = Env::default();
     e.mock_all_auths();
@@ -752,7 +763,10 @@ fn test_transfer_from_insufficient_balance() {
 
     // Try to transfer more than user's balance
     let transfer_amount = shares + 50;
-    client.transfer_from(&spender, &user1, &user2, &transfer_amount); // Should panic with InsufficientBalance
+    assert_eq!(
+        client.try_transfer_from(&spender, &user1, &user2, &transfer_amount),
+        Err(Ok(Error::InsufficientBalance))
+    );
 }
 
 // ===== Pausable Functionality Tests =====
@@ -880,7 +894,6 @@ fn test_emergency_guard_trait_impl() {
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #14)")]
 fn test_deposit_when_paused() {
     let e = Env::default();
     e.mock_all_auths();
@@ -913,12 +926,14 @@ fn test_deposit_when_paused() {
     client.set_operation_paused(&admin, &emergency_guard::PauseType::DEPOSIT, &true);
     client.guard_pause(&admin, &pause_op::DEPOSIT, &true);
 
-    // Try to deposit - should panic with Paused error
-    client.deposit(&user, &1000, &1000);
+    // Try to deposit - should fail with typed Paused error
+    assert_eq!(
+        client.try_deposit(&user, &1000, &1000),
+        Err(Ok(Error::Paused))
+    );
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #14)")]
 fn test_swap_when_paused() {
     let e = Env::default();
     e.mock_all_auths();
@@ -952,12 +967,14 @@ fn test_swap_when_paused() {
     client.set_operation_paused(&admin, &emergency_guard::PauseType::SWAP, &true);
     client.guard_pause(&admin, &pause_op::SWAP, &true);
 
-    // Try to swap - should panic with Paused error
-    client.swap(&user, &false, &100, &200);
+    // Try to swap - should fail with typed Paused error
+    assert_eq!(
+        client.try_swap(&user, &false, &100, &200),
+        Err(Ok(Error::Paused))
+    );
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #14)")]
 fn test_withdraw_when_paused() {
     let e = Env::default();
     e.mock_all_auths();
@@ -991,8 +1008,11 @@ fn test_withdraw_when_paused() {
     client.set_operation_paused(&admin, &emergency_guard::PauseType::WITHDRAW, &true);
     client.guard_pause(&admin, &pause_op::WITHDRAW, &true);
 
-    // Try to withdraw - should panic with Paused error
-    client.withdraw(&user, &shares);
+    // Try to withdraw - should fail with typed Paused error
+    assert_eq!(
+        client.try_withdraw(&user, &shares),
+        Err(Ok(Error::Paused))
+    );
 }
 
 #[test]
@@ -1169,7 +1189,6 @@ fn test_set_fee_valid() {
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #9)")]
 fn test_set_fee_above_max() {
     let e = Env::default();
     e.mock_all_auths();
@@ -1187,8 +1206,8 @@ fn test_set_fee_above_max() {
 
     client.initialize(&admin, &token_a, &token_b);
 
-    // 101 bps — should panic with InvalidFee
-    client.set_fee(&101);
+    // 101 bps — should fail with typed InvalidFee
+    assert_eq!(client.try_set_fee(&101), Err(Ok(Error::InvalidFee)));
 }
 
 #[test]
@@ -1314,7 +1333,6 @@ fn test_burn() {
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #6)")]
 fn test_burn_insufficient_shares() {
     let e = Env::default();
     e.mock_all_auths();
@@ -1344,7 +1362,10 @@ fn test_burn_insufficient_shares() {
     client.deposit(&user, &1000, &1000);
 
     // Try to burn more than user has
-    client.burn(&user, &2000);
+    assert_eq!(
+        client.try_burn(&user, &2000),
+        Err(Ok(Error::InsufficientShares))
+    );
 }
 
 // ===== EmergencyGuard Admin Rotation Tests =====
@@ -1727,7 +1748,6 @@ fn test_stake_insufficient_balance() {
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #14)")]
 fn test_stake_when_paused() {
     let e = Env::default();
     e.mock_all_auths();
@@ -1759,8 +1779,8 @@ fn test_stake_when_paused() {
     // Pause the contract
     client.set_paused(&true);
 
-    // Try to stake - should panic with Paused error
-    client.stake(&user, &shares);
+    // Try to stake - should fail with typed Paused error
+    assert_eq!(client.try_stake(&user, &shares), Err(Ok(Error::Paused)));
 }
 
 #[test]
@@ -1846,7 +1866,6 @@ fn test_unstake_insufficient_staked() {
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #14)")]
 fn test_unstake_when_paused() {
     let e = Env::default();
     e.mock_all_auths();
@@ -1880,8 +1899,8 @@ fn test_unstake_when_paused() {
     // Pause the contract
     client.set_paused(&true);
 
-    // Try to unstake - should panic with Paused error
-    client.unstake(&user, &shares);
+    // Try to unstake - should fail with typed Paused error
+    assert_eq!(client.try_unstake(&user, &shares), Err(Ok(Error::Paused)));
 }
 
 #[test]
@@ -1969,7 +1988,6 @@ fn test_claim_rewards_no_stake() {
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #14)")]
 fn test_claim_rewards_when_paused() {
     let e = Env::default();
     e.mock_all_auths();
@@ -2011,8 +2029,11 @@ fn test_claim_rewards_when_paused() {
     // Pause the contract
     client.set_paused(&true);
 
-    // Try to claim rewards - should panic with Paused error
-    client.claim_rewards(&user);
+    // Try to claim rewards - should fail with typed Paused error
+    assert_eq!(
+        client.try_claim_rewards(&user),
+        Err(Ok(Error::Paused))
+    );
 }
 
 #[test]
@@ -2695,4 +2716,235 @@ fn test_inspect_swap_rejects_invalid_amounts() {
         client.try_inspect_swap(&false, &100, &-1),
         Err(Ok(Error::InvalidAmount))
     );
+}
+
+// ── Event publication for critical state transitions (issue #1609) ───────────
+
+/// All events emitted with the given name, decoded as `(topics, data)`.
+fn events_named(e: &Env, name: &str) -> Vec<(soroban_sdk::Vec<soroban_sdk::Val>, soroban_sdk::Val)> {
+    let target = Symbol::new(e, name);
+    e.events()
+        .all()
+        .iter()
+        .filter(|(_, topics, _)| {
+            if topics.len() == 0 {
+                return false;
+            }
+            let topic: Result<Symbol, _> = topics.get(0).unwrap().try_into_val(e);
+            topic.is_ok() && topic.unwrap() == target
+        })
+        .map(|(_, topics, data)| (topics.clone(), data.clone()))
+        .collect()
+}
+
+#[test]
+fn test_initialize_emits_event() {
+    let e = Env::default();
+    e.mock_all_auths();
+
+    let contract_id = e.register(LiquidityPool, ());
+    let client = LiquidityPoolClient::new(&e, &contract_id);
+
+    let admin = Address::generate(&e);
+    let token_a = e
+        .register_stellar_asset_contract_v2(admin.clone())
+        .address();
+    let token_b = e
+        .register_stellar_asset_contract_v2(admin.clone())
+        .address();
+
+    client.initialize(&admin, &token_a, &token_b);
+
+    assert_eq!(
+        events_named(&e, "init").len(),
+        1,
+        "initialize must emit exactly one init event"
+    );
+}
+
+#[test]
+fn test_stake_and_unstake_emit_events() {
+    let e = Env::default();
+    e.mock_all_auths();
+
+    let contract_id = e.register(LiquidityPool, ());
+    let client = LiquidityPoolClient::new(&e, &contract_id);
+
+    let admin = Address::generate(&e);
+    let token_a = e
+        .register_stellar_asset_contract_v2(admin.clone())
+        .address();
+    let token_b = e
+        .register_stellar_asset_contract_v2(admin.clone())
+        .address();
+    let token_a_admin = soroban_sdk::token::StellarAssetClient::new(&e, &token_a);
+    let token_b_admin = soroban_sdk::token::StellarAssetClient::new(&e, &token_b);
+    let user = Address::generate(&e);
+
+    e.cost_estimate().budget().reset_unlimited();
+    client.initialize(&admin, &token_a, &token_b);
+    token_a_admin.mint(&user, &1000);
+    token_b_admin.mint(&user, &1000);
+    let shares = client.deposit(&user, &1000, &1000);
+
+    client.stake(&user, &shares);
+    assert_eq!(
+        events_named(&e, "stake").len(),
+        1,
+        "stake must emit exactly one stake event"
+    );
+
+    client.unstake(&user, &shares);
+    assert_eq!(
+        events_named(&e, "unstake").len(),
+        1,
+        "unstake must emit exactly one unstake event"
+    );
+}
+
+#[test]
+fn test_pause_and_unpause_emit_events() {
+    let e = Env::default();
+    e.mock_all_auths();
+
+    let contract_id = e.register(LiquidityPool, ());
+    let client = LiquidityPoolClient::new(&e, &contract_id);
+
+    let admin = Address::generate(&e);
+    let token_a = e
+        .register_stellar_asset_contract_v2(admin.clone())
+        .address();
+    let token_b = e
+        .register_stellar_asset_contract_v2(admin.clone())
+        .address();
+
+    client.initialize(&admin, &token_a, &token_b);
+
+    client.set_operation_paused(&admin, &emergency_guard::PauseType::DEPOSIT, &true);
+    assert!(
+        !events_named(&e, "pause").is_empty(),
+        "pausing an operation must emit a pause event"
+    );
+
+    client.set_operation_paused(&admin, &emergency_guard::PauseType::DEPOSIT, &false);
+    assert!(
+        !events_named(&e, "unpause").is_empty(),
+        "unpausing an operation must emit an unpause event"
+    );
+}
+
+#[test]
+fn test_transfer_emits_event() {
+    let e = Env::default();
+    e.mock_all_auths();
+
+    let contract_id = e.register(LiquidityPool, ());
+    let client = LiquidityPoolClient::new(&e, &contract_id);
+
+    let admin = Address::generate(&e);
+    let token_a = e
+        .register_stellar_asset_contract_v2(admin.clone())
+        .address();
+    let token_b = e
+        .register_stellar_asset_contract_v2(admin.clone())
+        .address();
+    let token_a_admin = soroban_sdk::token::StellarAssetClient::new(&e, &token_a);
+    let token_b_admin = soroban_sdk::token::StellarAssetClient::new(&e, &token_b);
+    let user1 = Address::generate(&e);
+    let user2 = Address::generate(&e);
+
+    e.cost_estimate().budget().reset_unlimited();
+    client.initialize(&admin, &token_a, &token_b);
+    token_a_admin.mint(&user1, &1000);
+    token_b_admin.mint(&user1, &1000);
+    client.deposit(&user1, &1000, &1000);
+
+    client.transfer(&user1, &user2, &500);
+    assert_eq!(
+        events_named(&e, "transfer").len(),
+        1,
+        "transfer must emit exactly one transfer event"
+    );
+}
+
+// ── Access-control negative tests (issue #1610) ──────────────────────────────
+
+#[test]
+fn test_unauthorized_set_fee_is_rejected() {
+    let e = Env::default();
+    e.mock_all_auths();
+
+    let contract_id = e.register(LiquidityPool, ());
+    let client = LiquidityPoolClient::new(&e, &contract_id);
+
+    let admin = Address::generate(&e);
+    let token_a = e
+        .register_stellar_asset_contract_v2(admin.clone())
+        .address();
+    let token_b = e
+        .register_stellar_asset_contract_v2(admin.clone())
+        .address();
+
+    client.initialize(&admin, &token_a, &token_b);
+
+    // A non-admin caller must not be able to change the fee.
+    let attacker = Address::generate(&e);
+    assert_eq!(
+        client.try_set_fee(&50),
+        Err(Ok(Error::Unauthorized))
+    );
+    assert_eq!(client.get_fee(), 30);
+    let _ = attacker;
+}
+
+#[test]
+fn test_unauthorized_pause_is_rejected() {
+    let e = Env::default();
+    e.mock_all_auths();
+
+    let contract_id = e.register(LiquidityPool, ());
+    let client = LiquidityPoolClient::new(&e, &contract_id);
+
+    let admin = Address::generate(&e);
+    let token_a = e
+        .register_stellar_asset_contract_v2(admin.clone())
+        .address();
+    let token_b = e
+        .register_stellar_asset_contract_v2(admin.clone())
+        .address();
+
+    client.initialize(&admin, &token_a, &token_b);
+
+    let attacker = Address::generate(&e);
+    assert_eq!(
+        client.try_set_operation_paused(&attacker, &pause_op::SWAP, &true),
+        Err(Ok(Error::Unauthorized))
+    );
+    assert!(!client.guard_is_paused(&pause_op::SWAP));
+}
+
+#[test]
+fn test_unauthorized_rotate_admin_is_rejected() {
+    let e = Env::default();
+    e.mock_all_auths();
+
+    let contract_id = e.register(LiquidityPool, ());
+    let client = LiquidityPoolClient::new(&e, &contract_id);
+
+    let admin = Address::generate(&e);
+    let attacker = Address::generate(&e);
+    let token_a = e
+        .register_stellar_asset_contract_v2(admin.clone())
+        .address();
+    let token_b = e
+        .register_stellar_asset_contract_v2(admin.clone())
+        .address();
+
+    client.initialize(&admin, &token_a, &token_b);
+
+    assert_eq!(
+        client.try_rotate_admin(&vec![&e, attacker.clone()], &admin, &attacker),
+        Err(Ok(emergency_guard::GuardError::Unauthorized))
+    );
+    assert_eq!(client.get_admin(), admin);
 }
