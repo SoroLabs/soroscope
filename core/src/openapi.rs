@@ -12,15 +12,15 @@ pub struct ComparisonResponse {
     /// compared.
     pub status: ComparisonStatus,
     /// Percentage delta for CPU instructions. Only present when `status == ok`.
-    #[serde(skip_serializing_if_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cpu_delta_percent: Option<f64>,
     /// Percentage delta for ledger bytes. Only present when `status == ok`.
-    #[serde(skip_serializing_if_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub ledger_delta_percent: Option<f64>,
     /// Human-readable reason. Only present when `status == incomparable`.
     ///
     /// The canonical reason is `"cost_params_hash differs"`.
-    #{serde(skip_serializing_if_none)}]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
 
@@ -47,4 +47,37 @@ pub enum ComparisonStatus {
 ///   "ledger_delta_percent": null
 /// }
 /// ```
-pub const COMPARISON_RESPONSE_SCHEMA: &'static str = r
+pub const COMPARISON_RESPONSE_SCHEMA: &'static str = r#"
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ComparisonResponse",
+  "type": "object",
+  "required": ["status"],
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": ["ok", "incomparable"]
+    },
+    "cpu_delta_percent": {
+      "type": ["number", "null"]
+    },
+    "ledger_delta_percent": {
+      "type": ["number", "null"]
+    },
+    "reason": {
+      "type": ["string", "null"]
+    }
+  },
+  "examples": [
+    {
+      "status": "ok",
+      "cpu_delta_percent": -12.5,
+      "ledger_delta_percent": 3.0
+    },
+    {
+      "status": "incomparable",
+      "reason": "cost_params_hash differs"
+    }
+  ]
+}
+"#;

@@ -183,8 +183,16 @@ These checks run automatically on every push and pull request via the CI pipelin
 
 ---
 
+## 📚 Documentation
+- [Production Readiness Checklist & Runbook](./docs/production-readiness.md) — deploys, monitoring, rollback, and incident response.
+- [API Usage Examples](./docs/api-examples.md) — curl and TypeScript snippets for simulate, fees, and registry endpoints.
+- [Architecture & Module Ownership](./docs/ARCHITECTURE.md) — request flow, module map, deployment topology, and "where to change what".
+- [Troubleshooting Guide](./docs/troubleshooting.md) — fixes for common local setup failures (Rust toolchain, wasm target, Node, RPC/CORS, Docker).
+
+---
+
 ## 🤝 Contributing
-Contributions are welcome! Please read our [**Contributing Guide**](./CONTRIBUTING.md) to learn about our development process, coding standards, and how to submit a pull request.
+Contributions are welcome! Please read our [**Contributing Guide**](./CONTRIBUTING.md) to learn about our development process, coding standards, and how to submit a pull request. New contributors should start with the [Architecture & Module Ownership](./docs/ARCHITECTURE.md) doc to understand the core/web/contracts boundaries.
 
 ---
 ### 🧪 Live Analysis
