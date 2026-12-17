@@ -5,11 +5,30 @@ use soroban_sdk::{
 
 pub const TIMELOCK_DELAY: u64 = 172_800; // 48 hours in seconds (48 * 60 * 60)
 
+/// Error codes for the proxy contract.
+///
+/// Error code ranges:
+/// - 1xx: validation / state errors
+/// - 2xx: authorization errors
+/// - 3xx: timelock / upgrade lifecycle errors
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 #[repr(u32)]
 pub enum Error {
-    InvalidImplementation = 1,
+    /// 101: implementation address failed validation (no `calculate` entry point)
+    InvalidImplementation = 101,
+    /// 102: contract has already been initialized
+    AlreadyInitialized = 102,
+    /// 103: contract has not been initialized
+    NotInitialized = 103,
+    /// 201: caller is not authorized to perform the action
+    Unauthorized = 201,
+    /// 301: no pending upgrade proposal exists
+    NoPendingUpgrade = 301,
+    /// 302: the 48-hour timelock delay has not elapsed yet
+    TimelockNotElapsed = 302,
+    /// 303: supplied implementation does not match the pending proposal
+    ImplementationMismatch = 303,
 }
 
 #[contracttype]
@@ -42,9 +61,13 @@ pub struct Proxy;
 
 #[contractimpl]
 impl Proxy {
-    pub fn initialize(env: Env, admin: Address, implementation: Address) {
+    /// Initialize the proxy with an admin and an implementation.
+    ///
+    /// Emits event `("init",)` with payload `(admin, implementation)`.
+    pub fn initialize(env: Env, admin: Address, implementation: Address) -> Result<(), Error> {
+        admin.require_auth();
         if env.storage().instance().has(&DataKey::Admin) {
-            panic!("Proxy already initialized");
+            return Err(Error::AlreadyInitialized);
         }
 
         env.storage().instance().set(&DataKey::Admin, &admin);
@@ -52,6 +75,10 @@ impl Proxy {
             .instance()
             .set(&DataKey::Implementation, &implementation);
         env.storage().instance().set(&DataKey::Counter, &0i32);
+
+        env.events()
+            .publish((symbol_short!("init"),), (admin, implementation));
+        Ok(())
     }
 
     pub fn get_admin(env: Env) -> Address {
@@ -69,7 +96,9 @@ impl Proxy {
     pub fn get_pending_upgrade(env: Env) -> Option<PendingUpgrade> {
         env.storage().persistent().get(&DataKey::PendingUpgrade)
     }
-    /// Step 1: Propose an upgrade with a 48-hour timelock delay
+    /// Step 1: Propose an upgrade with a 48-hour timelock delay.
+    ///
+    /// Emits event `("propose",)` with payload `(new_implementation, eta)`.
     pub fn propose_upgrade(env: Env, new_implementation: Address) -> Result<(), Error> {
         let admin = Self::get_admin(env.clone());
         admin.require_auth();
@@ -90,7 +119,9 @@ impl Proxy {
         Ok(())
     }
 
-    /// Step 2: Execute the pending upgrade once 48 hours have passed
+    /// Step 2: Execute the pending upgrade once 48 hours have passed.
+    ///
+    /// Emits event `("upgraded",)` with payload `new_implementation`.
     pub fn execute_upgrade(env: Env) -> Result<(), Error> {
         let admin = Self::get_admin(env.clone());
         admin.require_auth();
@@ -99,10 +130,10 @@ impl Proxy {
             .storage()
             .persistent()
             .get(&DataKey::PendingUpgrade)
-            .expect("No pending upgrade proposal found");
+            .ok_or(Error::NoPendingUpgrade)?;
 
         if env.ledger().timestamp() < proposal.eta {
-            panic!("Timelock delay of 48 hours has not elapsed");
+            return Err(Error::TimelockNotElapsed);
         }
 
         validate_implementation(&env, &proposal.new_implementation)?;
@@ -117,14 +148,17 @@ impl Proxy {
         Ok(())
     }
 
-    /// Step 3: Admin can cancel a pending upgrade
-    pub fn cancel_upgrade(env: Env) {
+    /// Step 3: Admin can cancel a pending upgrade.
+    ///
+    /// Emits event `("cancel",)` with empty payload `()`.
+    pub fn cancel_upgrade(env: Env) -> Result<(), Error> {
         let admin = Self::get_admin(env.clone());
         admin.require_auth();
 
         env.storage().persistent().remove(&DataKey::PendingUpgrade);
 
         env.events().publish((symbol_short!("cancel"),), ());
+        Ok(())
     }
 
     /// Legacy upgrade method kept for backward compatibility (delegates to proposal flow)
@@ -148,14 +182,14 @@ impl Proxy {
             .storage()
             .persistent()
             .get(&DataKey::PendingUpgrade)
-            .expect("No pending upgrade proposal – call propose_upgrade first");
+            .ok_or(Error::NoPendingUpgrade)?;
 
         if proposal.new_implementation != implementation {
-            panic!("Implementation does not match the pending proposal");
+            return Err(Error::ImplementationMismatch);
         }
 
         if env.ledger().timestamp() < proposal.eta {
-            panic!("Timelock delay of 48 hours has not elapsed");
+            return Err(Error::TimelockNotElapsed);
         }
 
         validate_implementation(&env, &proposal.new_implementation)?;

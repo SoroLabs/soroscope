@@ -100,19 +100,33 @@ pub enum GuardDataKey {
 
 const DEFAULT_AUTO_UNPAUSE_DELAY_SECONDS: u64 = 86_400;
 
+/// Standardized error codes for the emergency guard.
+///
+/// Error code ranges (shared convention across contracts):
+/// - `0..=99`:   initialization / lifecycle errors
+/// - `100..=199`: authorization / access-control errors
+/// - `200..=299`: validation / input errors
+/// - `300..=399`: state / timelock errors
+///
+/// The guard reserves the `1000..=1099` range for guard-specific codes so it
+/// never collides with host-contract error codes.
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 #[repr(u32)]
 pub enum GuardError {
+    // 0..=99: initialization / lifecycle
     NotInitialized = 0,
-    Unauthorized = 1,
-    Paused = 2,
-    InsufficientSignatures = 3,
-    InvalidThreshold = 4,
-    AdminNotFound = 5,
     AlreadyInitialized = 6,
-    GuardianNotFound = 7,
-    TimelockNotElapsed = 8,
+    // 100..=199: authorization / access control
+    Unauthorized = 100,
+    InsufficientSignatures = 101,
+    AdminNotFound = 102,
+    GuardianNotFound = 103,
+    // 200..=299: validation
+    InvalidThreshold = 200,
+    // 300..=399: state / timelock
+    Paused = 300,
+    TimelockNotElapsed = 301,
 }
 
 /// Standardized event actions emitted by every successful guard action.
@@ -457,6 +471,7 @@ impl EmergencyGuard {
     }
 
     /// Set the number of seconds before a full emergency pause expires.
+    /// Requires multi-sig approval from registered admins.
     pub fn set_auto_unpause_delay(
         env: Env,
         approvers: Vec<Address>,
@@ -466,6 +481,18 @@ impl EmergencyGuard {
         env.storage()
             .instance()
             .set(&GuardDataKey::AutoUnpauseDelay, &delay_seconds);
+        emit_guard_event(
+            &env,
+            EmergencyGuardEvent {
+                action: EmergencyGuardAction::PauseSet,
+                admin: None,
+                operation: 0,
+                paused: false,
+                threshold: Self::get_threshold(env.clone()),
+                admin_count: Self::get_admins(env.clone()).len(),
+                approver_count: approvers.len(),
+            },
+        );
         Ok(())
     }
 
@@ -592,11 +619,14 @@ impl EmergencyGuard {
         (mask & operation) != 0
     }
 
-    /// Panics when the requested operation bit is set in the pause bitmask.
+    /// Returns a typed error when the requested operation bit is set in the
+    /// pause bitmask. Prefer this over any panic-based guard check.
     #[inline(always)]
-    pub fn ensure_not_paused(env: &Env, operation: u32) {
+    pub fn ensure_not_paused(env: &Env, operation: u32) -> Result<(), GuardError> {
         if Self::is_paused_ref(env, operation) {
-            panic!("operation paused");
+            Err(GuardError::Paused)
+        } else {
+            Ok(())
         }
     }
 
@@ -716,6 +746,19 @@ impl EmergencyGuard {
                 &(env.ledger().timestamp().saturating_add(delay)),
             );
         }
+        emit_guard_event(
+            &env,
+            EmergencyGuardEvent {
+                action: EmergencyGuardAction::EmergencyPause,
+                admin: Some(guardian.clone()),
+                operation: u32::MAX,
+                paused: true,
+                threshold: Self::get_threshold(env.clone()),
+                admin_count: Self::get_admins(env.clone()).len(),
+                approver_count: 1,
+            },
+        );
+        emit_emergency_paused_all(&env, &Vec::from_array(&env, [guardian]));
         Ok(())
     }
 
@@ -1019,17 +1062,38 @@ impl EmergencyGuardTrait for DefaultEmergencyGuard {
     /// Unpause a specific operation (any single admin can do this)
     fn unpause(env: &Env, admin: Address, operation: u32) -> Result<(), GuardError> {
         admin.require_auth();
+        if !EmergencyGuard::is_admin_internal(env, &admin) {
+            return Err(GuardError::Unauthorized);
+        }
         Self::set_pause_state(env, operation, false)
     }
 
     /// Unpause all operations (any single admin can do this)
     fn unpause_all(env: &Env, admin: Address) -> Result<(), GuardError> {
         admin.require_auth();
+        if !EmergencyGuard::is_admin_internal(env, &admin) {
+            return Err(GuardError::Unauthorized);
+        }
         let pause_state = PauseType::new(0);
         env.storage()
             .instance()
             .set(&GuardDataKey::PauseState, &pause_state);
+        env.storage()
+            .instance()
+            .remove(&GuardDataKey::AutoUnpauseAt);
 
+        emit_guard_event(
+            env,
+            EmergencyGuardEvent {
+                action: EmergencyGuardAction::Resume,
+                admin: Some(admin.clone()),
+                operation: u32::MAX,
+                paused: false,
+                threshold: Self::get_threshold(env),
+                admin_count: Self::get_admins(env).len(),
+                approver_count: 1,
+            },
+        );
         log!(env, "All operations unpaused");
         Ok(())
     }
@@ -1045,6 +1109,19 @@ impl EmergencyGuardTrait for DefaultEmergencyGuard {
             .instance()
             .set(&GuardDataKey::PauseState, &pause_state);
 
+        emit_guard_event(
+            env,
+            EmergencyGuardEvent {
+                action: EmergencyGuardAction::EmergencyPause,
+                admin: None,
+                operation: u32::MAX,
+                paused: true,
+                threshold: Self::get_threshold(env),
+                admin_count: Self::get_admins(env).len(),
+                approver_count: approvers.len(),
+            },
+        );
+        emit_emergency_paused_all(env, &approvers);
         log!(env, "Emergency pause all activated");
         Ok(())
     }
@@ -1057,7 +1134,23 @@ impl EmergencyGuardTrait for DefaultEmergencyGuard {
         env.storage()
             .instance()
             .set(&GuardDataKey::PauseState, &pause_state);
+        env.storage()
+            .instance()
+            .remove(&GuardDataKey::AutoUnpauseAt);
 
+        emit_guard_event(
+            env,
+            EmergencyGuardEvent {
+                action: EmergencyGuardAction::Resume,
+                admin: None,
+                operation: u32::MAX,
+                paused: false,
+                threshold: Self::get_threshold(env),
+                admin_count: Self::get_admins(env).len(),
+                approver_count: approvers.len(),
+            },
+        );
+        emit_resumed_all(env, &approvers);
         log!(env, "All operations resumed (unpaused)");
         Ok(())
     }
@@ -1086,6 +1179,7 @@ impl EmergencyGuardTrait for DefaultEmergencyGuard {
             .instance()
             .set(&GuardDataKey::PauseState, &PauseType::new(0));
 
+        emit_guard_initialized(env, &admins, threshold);
         Ok(())
     }
 
@@ -1097,6 +1191,19 @@ impl EmergencyGuardTrait for DefaultEmergencyGuard {
         if !admins.iter().any(|a| a == new_admin) {
             admins.push_back(new_admin.clone());
             env.storage().instance().set(&GuardDataKey::Admins, &admins);
+            emit_guard_event(
+                env,
+                EmergencyGuardEvent {
+                    action: EmergencyGuardAction::AdminAdded,
+                    admin: Some(new_admin.clone()),
+                    operation: 0,
+                    paused: false,
+                    threshold: Self::get_threshold(env),
+                    admin_count: admins.len(),
+                    approver_count: approvers.len(),
+                },
+            );
+            emit_admin_added(env, &approvers, &new_admin);
             log!(env, "Admin added: {}", new_admin);
         }
 
@@ -1131,6 +1238,19 @@ impl EmergencyGuardTrait for DefaultEmergencyGuard {
         env.storage()
             .instance()
             .set(&GuardDataKey::Admins, &new_admins);
+        emit_guard_event(
+            env,
+            EmergencyGuardEvent {
+                action: EmergencyGuardAction::AdminRemoved,
+                admin: Some(admin.clone()),
+                operation: 0,
+                paused: false,
+                threshold,
+                admin_count: new_admins.len(),
+                approver_count: approvers.len(),
+            },
+        );
+        emit_admin_removed(env, &approvers, &admin);
         log!(env, "Admin removed: {}", admin);
         Ok(())
     }
@@ -1197,6 +1317,18 @@ impl EmergencyGuardTrait for DefaultEmergencyGuard {
         env.storage()
             .instance()
             .set(&GuardDataKey::Admins, &new_admins);
+        emit_guard_event(
+            env,
+            EmergencyGuardEvent {
+                action: EmergencyGuardAction::AdminRotated,
+                admin: Some(new_admin.clone()),
+                operation: 0,
+                paused: false,
+                threshold,
+                admin_count: new_admins.len(),
+                approver_count: approvers.len(),
+            },
+        );
         log!(env, "Admin rotated: {} to {}", old_admin, new_admin);
         Ok(())
     }
@@ -1239,8 +1371,12 @@ impl DefaultEmergencyGuard {
         pause_state.is_paused(operation)
     }
 
-    /// Pause a specific operation
-    pub fn pause(env: &Env, operation: u32) -> Result<(), GuardError> {
+    /// Pause a specific operation (requires an authorized admin).
+    pub fn pause(env: &Env, admin: Address, operation: u32) -> Result<(), GuardError> {
+        admin.require_auth();
+        if !EmergencyGuard::is_admin_internal(env, &admin) {
+            return Err(GuardError::Unauthorized);
+        }
         Self::set_pause_state(env, operation, true)
     }
 

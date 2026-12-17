@@ -56,7 +56,90 @@ pub enum ContractError {
     LossExceedsSupply = 22,
     /// Grant has not been approved for this recipient.
     GrantNotApproved = 23,
+
+    // ── Governance / voting ──────────────────────────────────────────────────
+    /// Quorum threshold is invalid (zero, or greater than total weight).
+    InvalidQuorum = 24,
+    /// Voting weights are invalid (e.g. do not sum to the required total).
+    InvalidWeights = 25,
+    /// Proposal does not exist.
+    ProposalNotFound = 26,
+    /// Voting window for the proposal is closed.
+    VotingClosed = 27,
+
+    // ── Pool registry ────────────────────────────────────────────────────────
+    /// Too many pools registered; registry capacity reached.
+    TooManyPools = 28,
+    /// Pool is already registered.
+    PoolAlreadyRegistered = 29,
+    /// Pool is not registered.
+    PoolNotRegistered = 30,
+
+    // ── Upgrades ─────────────────────────────────────────────────────────────
+    /// No pending upgrade was found.
+    NoPendingUpgrade = 31,
+    /// Proposed implementation address is invalid.
+    InvalidImplementation = 32,
+
+    // ── Oracle (extended) ────────────────────────────────────────────────────
+    /// Oracle price feed is stale.
+    StalePrice = 33,
+    /// Oracle price feed is invalid or malformed.
+    InvalidOracleFeed = 34,
+
+    // ── Storage ──────────────────────────────────────────────────────────────
+    /// Required storage entry is missing.
+    MissingEntry = 35,
+    /// Stored data is corrupted or inconsistent.
+    StorageCorrupted = 36,
+
+    // ── Math (extended) ──────────────────────────────────────────────────────
+    /// Arithmetic underflow occurred.
+    Underflow = 37,
 }
+
+/// Documented numeric ranges for `ContractError` discriminants.
+///
+/// The ranges below are stable and reserved so that off-chain consumers can
+/// classify errors by contract domain without decoding every variant:
+///
+/// | Range     | Domain                                   |
+/// |-----------|------------------------------------------|
+/// | 1..=3     | Initialisation & authorisation           |
+/// | 4..=7     | Balances, liquidity & allowances         |
+/// | 8..=8     | Swap / pricing                           |
+/// | 9..=11    | Fee management                           |
+/// | 12..=13   | Oracle (core)                            |
+/// | 14..=14   | Circuit-breaker                          |
+/// | 15..=18   | Math & input validation                  |
+/// | 19..=19   | Staking                                  |
+/// | 20..=23   | Rate-limiting, payouts & backstop        |
+/// | 24..=27   | Governance / voting                      |
+/// | 28..=30   | Pool registry                            |
+/// | 31..=32   | Upgrades                                 |
+/// | 33..=34   | Oracle (extended)                        |
+/// | 35..=36   | Storage                                  |
+/// | 37..=37   | Math (extended)                          |
+///
+/// New variants must be appended to the end of the enum and to the matching
+/// range above; existing discriminants must never be renumbered.
+pub const ERROR_CODE_RANGES: &[(u32, u32, &str)] = &[
+    (1, 3, "init_auth"),
+    (4, 7, "balances_liquidity"),
+    (8, 8, "swap_pricing"),
+    (9, 11, "fee_management"),
+    (12, 13, "oracle_core"),
+    (14, 14, "circuit_breaker"),
+    (15, 18, "math_input"),
+    (19, 19, "staking"),
+    (20, 23, "rate_limit_payout_backstop"),
+    (24, 27, "governance"),
+    (28, 30, "pool_registry"),
+    (31, 32, "upgrades"),
+    (33, 34, "oracle_extended"),
+    (35, 36, "storage"),
+    (37, 37, "math_extended"),
+];
 
 impl ContractError {
     /// Convert the error variant into its explicit numerical u32 discriminant.
@@ -90,6 +173,20 @@ impl ContractError {
             21 => Some(Self::InsufficientFunds),
             22 => Some(Self::LossExceedsSupply),
             23 => Some(Self::GrantNotApproved),
+            24 => Some(Self::InvalidQuorum),
+            25 => Some(Self::InvalidWeights),
+            26 => Some(Self::ProposalNotFound),
+            27 => Some(Self::VotingClosed),
+            28 => Some(Self::TooManyPools),
+            29 => Some(Self::PoolAlreadyRegistered),
+            30 => Some(Self::PoolNotRegistered),
+            31 => Some(Self::NoPendingUpgrade),
+            32 => Some(Self::InvalidImplementation),
+            33 => Some(Self::StalePrice),
+            34 => Some(Self::InvalidOracleFeed),
+            35 => Some(Self::MissingEntry),
+            36 => Some(Self::StorageCorrupted),
+            37 => Some(Self::Underflow),
             _ => None,
         }
     }
@@ -124,7 +221,21 @@ pub const ERROR_SCHEMA_JSON: &str = r#"{
     { "name": "RateLimited", "code": 20, "description": "Payout velocity guard rejected the transaction." },
     { "name": "InsufficientFunds", "code": 21, "description": "Contract pool has insufficient funds to honour a payout." },
     { "name": "LossExceedsSupply", "code": 22, "description": "Requested loss exceeds total receipt supply." },
-    { "name": "GrantNotApproved", "code": 23, "description": "Grant has not been approved for this recipient." }
+    { "name": "GrantNotApproved", "code": 23, "description": "Grant has not been approved for this recipient." },
+    { "name": "InvalidQuorum", "code": 24, "description": "Quorum threshold is invalid." },
+    { "name": "InvalidWeights", "code": 25, "description": "Voting weights are invalid." },
+    { "name": "ProposalNotFound", "code": 26, "description": "Proposal does not exist." },
+    { "name": "VotingClosed", "code": 27, "description": "Voting window for the proposal is closed." },
+    { "name": "TooManyPools", "code": 28, "description": "Pool registry capacity reached." },
+    { "name": "PoolAlreadyRegistered", "code": 29, "description": "Pool is already registered." },
+    { "name": "PoolNotRegistered", "code": 30, "description": "Pool is not registered." },
+    { "name": "NoPendingUpgrade", "code": 31, "description": "No pending upgrade was found." },
+    { "name": "InvalidImplementation", "code": 32, "description": "Proposed implementation address is invalid." },
+    { "name": "StalePrice", "code": 33, "description": "Oracle price feed is stale." },
+    { "name": "InvalidOracleFeed", "code": 34, "description": "Oracle price feed is invalid or malformed." },
+    { "name": "MissingEntry", "code": 35, "description": "Required storage entry is missing." },
+    { "name": "StorageCorrupted", "code": 36, "description": "Stored data is corrupted or inconsistent." },
+    { "name": "Underflow", "code": 37, "description": "Arithmetic underflow occurred." }
   ]
 }"#;
 
@@ -157,16 +268,40 @@ mod test {
         assert_eq!(ContractError::InsufficientFunds.as_u32(), 21);
         assert_eq!(ContractError::LossExceedsSupply.as_u32(), 22);
         assert_eq!(ContractError::GrantNotApproved.as_u32(), 23);
+        assert_eq!(ContractError::InvalidQuorum.as_u32(), 24);
+        assert_eq!(ContractError::InvalidWeights.as_u32(), 25);
+        assert_eq!(ContractError::ProposalNotFound.as_u32(), 26);
+        assert_eq!(ContractError::VotingClosed.as_u32(), 27);
+        assert_eq!(ContractError::TooManyPools.as_u32(), 28);
+        assert_eq!(ContractError::PoolAlreadyRegistered.as_u32(), 29);
+        assert_eq!(ContractError::PoolNotRegistered.as_u32(), 30);
+        assert_eq!(ContractError::NoPendingUpgrade.as_u32(), 31);
+        assert_eq!(ContractError::InvalidImplementation.as_u32(), 32);
+        assert_eq!(ContractError::StalePrice.as_u32(), 33);
+        assert_eq!(ContractError::InvalidOracleFeed.as_u32(), 34);
+        assert_eq!(ContractError::MissingEntry.as_u32(), 35);
+        assert_eq!(ContractError::StorageCorrupted.as_u32(), 36);
+        assert_eq!(ContractError::Underflow.as_u32(), 37);
     }
 
     #[test]
     fn test_from_u32_conversion() {
-        for code in 1..=23 {
+        for code in 1..=37 {
             let err = ContractError::from_u32(code).expect("Valid discriminant should convert");
             assert_eq!(err.as_u32(), code);
         }
         assert_eq!(ContractError::from_u32(0), None);
-        assert_eq!(ContractError::from_u32(24), None);
+        assert_eq!(ContractError::from_u32(38), None);
+    }
+
+    #[test]
+    fn test_error_code_ranges_cover_all_variants() {
+        for code in 1..=37 {
+            let covered = ERROR_CODE_RANGES
+                .iter()
+                .any(|(lo, hi, _)| code >= *lo && code <= *hi);
+            assert!(covered, "code {code} is not covered by ERROR_CODE_RANGES");
+        }
     }
 
     #[test]
@@ -182,6 +317,20 @@ mod test {
         assert!(ERROR_SCHEMA_JSON.contains("\"code\": 20"));
         assert!(ERROR_SCHEMA_JSON.contains("GrantNotApproved"));
         assert!(ERROR_SCHEMA_JSON.contains("\"code\": 23"));
+        assert!(ERROR_SCHEMA_JSON.contains("InvalidQuorum"));
+        assert!(ERROR_SCHEMA_JSON.contains("\"code\": 24"));
+        assert!(ERROR_SCHEMA_JSON.contains("InvalidWeights"));
+        assert!(ERROR_SCHEMA_JSON.contains("\"code\": 25"));
+        assert!(ERROR_SCHEMA_JSON.contains("TooManyPools"));
+        assert!(ERROR_SCHEMA_JSON.contains("\"code\": 28"));
+        assert!(ERROR_SCHEMA_JSON.contains("PoolAlreadyRegistered"));
+        assert!(ERROR_SCHEMA_JSON.contains("\"code\": 29"));
+        assert!(ERROR_SCHEMA_JSON.contains("NoPendingUpgrade"));
+        assert!(ERROR_SCHEMA_JSON.contains("\"code\": 31"));
+        assert!(ERROR_SCHEMA_JSON.contains("InvalidImplementation"));
+        assert!(ERROR_SCHEMA_JSON.contains("\"code\": 32"));
+        assert!(ERROR_SCHEMA_JSON.contains("Underflow"));
+        assert!(ERROR_SCHEMA_JSON.contains("\"code\": 37"));
     }
 }
 #![no_std]
@@ -197,6 +346,16 @@ pub enum ErrorCategory {
     Governance = 6,
 }
 
+/// Shared error codes with documented numeric ranges per domain.
+///
+/// | Range     | Category   |
+/// |-----------|------------|
+/// | 100..=199 | Auth       |
+/// | 200..=299 | Math       |
+/// | 300..=399 | Storage    |
+/// | 400..=499 | Liquidity  |
+/// | 500..=599 | Oracle     |
+/// | 600..=699 | Governance |
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
 pub enum SharedError {
@@ -227,7 +386,7 @@ pub enum SharedError {
 }
 
 impl SharedError {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Unauthorized,
         Self::InvalidCaller,
         Self::Overflow,
@@ -240,7 +399,7 @@ impl SharedError {
         Self::StalePrice,
         Self::InvalidOracleFeed,
         Self::ProposalNotFound,
-        // Note: adjust array length to match exact variant count
+        Self::VotingClosed,
     ];
 
     pub const fn code(self) -> u32 {
@@ -301,5 +460,42 @@ impl TryFrom<u32> for SharedError {
 
     fn try_from(value: u32) -> Result<Self, Self::Error> {
         Self::from_code(value).ok_or(())
+    }
+}
+
+#[cfg(test)]
+mod shared_error_tests {
+    use super::*;
+
+    #[test]
+    fn test_all_variants_round_trip() {
+        for err in SharedError::ALL {
+            assert_eq!(SharedError::from_code(err.code()), Some(err));
+        }
+    }
+
+    #[test]
+    fn test_codes_fall_within_documented_ranges() {
+        for err in SharedError::ALL {
+            let code = err.code();
+            let expected = match err.category() {
+                ErrorCategory::Auth => (100, 199),
+                ErrorCategory::Math => (200, 299),
+                ErrorCategory::Storage => (300, 399),
+                ErrorCategory::Liquidity => (400, 499),
+                ErrorCategory::Oracle => (500, 599),
+                ErrorCategory::Governance => (600, 699),
+            };
+            assert!(
+                code >= expected.0 && code <= expected.1,
+                "code {code} outside range for its category"
+            );
+        }
+    }
+
+    #[test]
+    fn test_unknown_codes_rejected() {
+        assert_eq!(SharedError::from_code(0), None);
+        assert_eq!(SharedError::from_code(999), None);
     }
 }

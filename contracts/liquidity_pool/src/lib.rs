@@ -13,26 +13,36 @@ mod reentrancy_test;
 mod test;
 
 // Errors
+//
+// Error code ranges (shared convention across contracts):
+//   1..=99    Lifecycle / authorization (init, auth, pause)
+//   100..=199 Arithmetic / balance / liquidity failures
+//   200..=299 Configuration / oracle / timelock failures
+//
+// Codes are stable: never renumber an existing variant, only append.
 
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
 #[repr(u32)]
 pub enum Error {
+    // 1..=99: lifecycle / authorization
     AlreadyInitialized = 1,
     NotInitialized = 2,
     Unauthorized = 3,
-    InsufficientBalance = 4,
-    InsufficientLiquidity = 5,
-    InsufficientShares = 6,
-    InsufficientAllowance = 7,
-    SlippageExceeded = 8,
-    InvalidFee = 9,
-    OracleNotConfigured = 10,
-    InvalidOraclePrice = 11,
-    TimelockNotElapsed = 12,
-    NoPendingFeeUpdate = 13,
     Paused = 14,
-    InvalidAmount = 15,
+    // 100..=199: arithmetic / balance / liquidity
+    InsufficientBalance = 104,
+    InsufficientLiquidity = 105,
+    InsufficientShares = 106,
+    InsufficientAllowance = 107,
+    SlippageExceeded = 108,
+    InvalidAmount = 115,
+    // 200..=299: configuration / oracle / timelock
+    InvalidFee = 209,
+    OracleNotConfigured = 210,
+    InvalidOraclePrice = 211,
+    TimelockNotElapsed = 212,
+    NoPendingFeeUpdate = 213,
 }
 
 // Events
@@ -101,6 +111,22 @@ pub struct FeeUpdateScheduledEvent {
     pub new_fee_bps: i128,
     pub executable_after_ledger: u32,
     pub volatility_bps: i128,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InitializedEvent {
+    pub admin: Address,
+    pub token_a: Address,
+    pub token_b: Address,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PauseChangedEvent {
+    pub admin: Address,
+    pub operation: u32,
+    pub paused: bool,
 }
 
 #[contracttype]
@@ -534,14 +560,24 @@ impl LiquidityPool {
             },
         );
         // Issue #419: initialize EmergencyGuard so all multi-sig checks have a threshold.
-        EmergencyGuard::initialize(e.clone(), vec![&e, admin], 1).map_err(map_guard_err)?;
+        EmergencyGuard::initialize(e.clone(), vec![&e, admin.clone()], 1)
+            .map_err(map_guard_err)?;
+        let pool = load_pool(&e)?;
+        e.events().publish(
+            (Symbol::new(&e, "initialized"), admin.clone()),
+            InitializedEvent {
+                admin,
+                token_a: pool.token_a,
+                token_b: pool.token_b,
+            },
+        );
         Ok(())
     }
 
     // Admin accessors
 
-    pub fn get_admin(e: Env) -> Address {
-        load_admin(&e).expect("not initialized")
+    pub fn get_admin(e: Env) -> Result<Address, Error> {
+        load_admin(&e)
     }
     pub fn get_admin_threshold(e: Env) -> u32 {
         EmergencyGuard::get_threshold(e)
@@ -551,7 +587,18 @@ impl LiquidityPool {
 
     /// Pause or resume one operation bit. Any current guard admin may call this.
     pub fn guard_pause(e: Env, admin: Address, operation: u32, paused: bool) -> Result<(), Error> {
-        EmergencyGuard::set_pause(e, admin, operation, paused).map_err(map_guard_err)
+        admin.require_auth();
+        EmergencyGuard::set_pause(e.clone(), admin.clone(), operation, paused)
+            .map_err(map_guard_err)?;
+        e.events().publish(
+            (Symbol::new(&e, "pause_changed"), admin.clone()),
+            PauseChangedEvent {
+                admin,
+                operation,
+                paused,
+            },
+        );
+        Ok(())
     }
     pub fn guard_is_paused(e: Env, operation: u32) -> bool {
         EmergencyGuard::is_paused(e, operation)
@@ -562,7 +609,18 @@ impl LiquidityPool {
         operation: u32,
         paused: bool,
     ) -> Result<(), Error> {
-        EmergencyGuard::set_pause(e, admin, operation, paused).map_err(map_guard_err)
+        admin.require_auth();
+        EmergencyGuard::set_pause(e.clone(), admin.clone(), operation, paused)
+            .map_err(map_guard_err)?;
+        e.events().publish(
+            (Symbol::new(&e, "pause_changed"), admin.clone()),
+            PauseChangedEvent {
+                admin,
+                operation,
+                paused,
+            },
+        );
+        Ok(())
     }
     /// Pause or resume every core pool operation in one call.
     ///
@@ -571,31 +629,108 @@ impl LiquidityPool {
     /// one frame is rejected by the host as `Auth(ExistingValue)`.
     pub fn set_paused(e: Env, paused: bool) -> Result<(), Error> {
         let admin = load_admin(&e)?;
-        EmergencyGuard::set_pause(e, admin, CORE_PAUSE_OPS, paused).map_err(map_guard_err)
+        admin.require_auth();
+        EmergencyGuard::set_pause(e.clone(), admin.clone(), CORE_PAUSE_OPS, paused)
+            .map_err(map_guard_err)?;
+        e.events().publish(
+            (Symbol::new(&e, "pause_changed"), admin.clone()),
+            PauseChangedEvent {
+                admin,
+                operation: CORE_PAUSE_OPS,
+                paused,
+            },
+        );
+        Ok(())
     }
     pub fn pause_swaps(e: Env) -> Result<(), Error> {
         let admin = load_admin(&e)?;
-        EmergencyGuard::set_pause(e, admin, PauseType::SWAP, true).map_err(map_guard_err)
+        admin.require_auth();
+        EmergencyGuard::set_pause(e.clone(), admin.clone(), PauseType::SWAP, true)
+            .map_err(map_guard_err)?;
+        e.events().publish(
+            (Symbol::new(&e, "pause_changed"), admin.clone()),
+            PauseChangedEvent {
+                admin,
+                operation: PauseType::SWAP,
+                paused: true,
+            },
+        );
+        Ok(())
     }
     pub fn resume_swaps(e: Env) -> Result<(), Error> {
         let admin = load_admin(&e)?;
-        EmergencyGuard::set_pause(e, admin, PauseType::SWAP, false).map_err(map_guard_err)
+        admin.require_auth();
+        EmergencyGuard::set_pause(e.clone(), admin.clone(), PauseType::SWAP, false)
+            .map_err(map_guard_err)?;
+        e.events().publish(
+            (Symbol::new(&e, "pause_changed"), admin.clone()),
+            PauseChangedEvent {
+                admin,
+                operation: PauseType::SWAP,
+                paused: false,
+            },
+        );
+        Ok(())
     }
     pub fn pause_deposits(e: Env) -> Result<(), Error> {
         let admin = load_admin(&e)?;
-        EmergencyGuard::set_pause(e, admin, PauseType::DEPOSIT, true).map_err(map_guard_err)
+        admin.require_auth();
+        EmergencyGuard::set_pause(e.clone(), admin.clone(), PauseType::DEPOSIT, true)
+            .map_err(map_guard_err)?;
+        e.events().publish(
+            (Symbol::new(&e, "pause_changed"), admin.clone()),
+            PauseChangedEvent {
+                admin,
+                operation: PauseType::DEPOSIT,
+                paused: true,
+            },
+        );
+        Ok(())
     }
     pub fn resume_deposits(e: Env) -> Result<(), Error> {
         let admin = load_admin(&e)?;
-        EmergencyGuard::set_pause(e, admin, PauseType::DEPOSIT, false).map_err(map_guard_err)
+        admin.require_auth();
+        EmergencyGuard::set_pause(e.clone(), admin.clone(), PauseType::DEPOSIT, false)
+            .map_err(map_guard_err)?;
+        e.events().publish(
+            (Symbol::new(&e, "pause_changed"), admin.clone()),
+            PauseChangedEvent {
+                admin,
+                operation: PauseType::DEPOSIT,
+                paused: false,
+            },
+        );
+        Ok(())
     }
     pub fn pause_withdrawals(e: Env) -> Result<(), Error> {
         let admin = load_admin(&e)?;
-        EmergencyGuard::set_pause(e, admin, PauseType::WITHDRAW, true).map_err(map_guard_err)
+        admin.require_auth();
+        EmergencyGuard::set_pause(e.clone(), admin.clone(), PauseType::WITHDRAW, true)
+            .map_err(map_guard_err)?;
+        e.events().publish(
+            (Symbol::new(&e, "pause_changed"), admin.clone()),
+            PauseChangedEvent {
+                admin,
+                operation: PauseType::WITHDRAW,
+                paused: true,
+            },
+        );
+        Ok(())
     }
     pub fn resume_withdrawals(e: Env) -> Result<(), Error> {
         let admin = load_admin(&e)?;
-        EmergencyGuard::set_pause(e, admin, PauseType::WITHDRAW, false).map_err(map_guard_err)
+        admin.require_auth();
+        EmergencyGuard::set_pause(e.clone(), admin.clone(), PauseType::WITHDRAW, false)
+            .map_err(map_guard_err)?;
+        e.events().publish(
+            (Symbol::new(&e, "pause_changed"), admin.clone()),
+            PauseChangedEvent {
+                admin,
+                operation: PauseType::WITHDRAW,
+                paused: false,
+            },
+        );
+        Ok(())
     }
     /// Issue #419: Emergency pause all operations — requires multi-sig via EmergencyGuard::check_multi_sig.
     pub fn emergency_pause(e: Env, approvers: Vec<Address>) -> Result<(), Error> {
@@ -604,8 +739,18 @@ impl LiquidityPool {
     /// Let one authorized guard admin stop new deposits and swaps while
     /// preserving LP exits during an emergency.
     pub fn emergency_pause_by_guardian(e: Env, guardian: Address) -> Result<(), Error> {
-        EmergencyGuard::set_pause(e, guardian, PauseType::SWAP | PauseType::DEPOSIT, true)
-            .map_err(map_guard_err)
+        guardian.require_auth();
+        let ops = PauseType::SWAP | PauseType::DEPOSIT;
+        EmergencyGuard::set_pause(e.clone(), guardian.clone(), ops, true).map_err(map_guard_err)?;
+        e.events().publish(
+            (Symbol::new(&e, "pause_changed"), guardian.clone()),
+            PauseChangedEvent {
+                admin: guardian,
+                operation: ops,
+                paused: true,
+            },
+        );
+        Ok(())
     }
     pub fn resume(e: Env, approvers: Vec<Address>) -> Result<(), Error> {
         EmergencyGuard::resume(e, approvers).map_err(map_guard_err)
@@ -625,6 +770,9 @@ impl LiquidityPool {
         approvers: Vec<Address>,
         new_admin: Address,
     ) -> Result<(), Error> {
+        for approver in approvers.iter() {
+            approver.require_auth();
+        }
         EmergencyGuard::add_admin(e, approvers, new_admin).map_err(map_guard_err)
     }
     pub fn remove_guard_admin(
@@ -632,6 +780,9 @@ impl LiquidityPool {
         approvers: Vec<Address>,
         admin: Address,
     ) -> Result<(), Error> {
+        for approver in approvers.iter() {
+            approver.require_auth();
+        }
         EmergencyGuard::remove_admin(e, approvers, admin).map_err(map_guard_err)
     }
     pub fn get_guard_admins(e: Env) -> Vec<Address> {
@@ -682,7 +833,16 @@ impl LiquidityPool {
         }
         let admin = load_admin(&e)?;
         admin.require_auth();
+        let old_fee_bps = Self::get_lp_fee_bps(e.clone());
         e.storage().instance().set(&DataKey::LpFeeBps, &fee_bps);
+        e.events().publish(
+            (Symbol::new(&e, "lp_fee_changed"), admin.clone()),
+            FeeChangedEvent {
+                admin,
+                old_fee_bps,
+                new_fee_bps: fee_bps,
+            },
+        );
         Ok(())
     }
 
@@ -697,6 +857,7 @@ impl LiquidityPool {
         }
         let mut pool = load_pool(&e)?;
         pool.admin.require_auth();
+        let old_fee_bps = pool.base_fee_bps;
         pool.base_fee_bps = base_fee_bps;
         save_pool(&e, &pool);
         e.storage().instance().set(
@@ -706,6 +867,14 @@ impl LiquidityPool {
                 last_price: 0,
                 last_volatility_bps: 0,
                 timelock_ledgers,
+            },
+        );
+        e.events().publish(
+            (Symbol::new(&e, "fee_changed"), pool.admin.clone()),
+            FeeChangedEvent {
+                admin: pool.admin,
+                old_fee_bps,
+                new_fee_bps: base_fee_bps,
             },
         );
         Ok(())
@@ -1502,7 +1671,7 @@ impl LiquidityPool {
                 .storage()
                 .persistent()
                 .get::<_, AllowanceValue>(&key)
-                .unwrap();
+                .ok_or(Error::InsufficientAllowance)?;
             e.storage().persistent().set(
                 &key,
                 &AllowanceValue {
@@ -1574,30 +1743,4 @@ impl EmergencyGuardTrait for LiquidityPool {
     fn is_admin(env: &Env, addr: Address) -> bool {
         DefaultEmergencyGuard::is_admin(env, addr)
     }
-}
-// Check existing total supply (or minted shares tracked in storage)
-if total_shares == 0 {
-    // Compute initial shares from deposited amounts (e.g., isqrt(amount_a * amount_b) or pool's existing formula)
-    let initial_shares: i128 = compute_initial_shares(amount_a, amount_b)?;
-
-    if initial_shares <= MINIMUM_LIQUIDITY {
-        return Err(Error::ZeroSharesMinted); // or appropriate insufficient initial liquidity error
-    }
-
-    let user_shares = initial_shares - MINIMUM_LIQUIDITY;
-
-    // Permanently lock MINIMUM_LIQUIDITY shares under the contract/pool address (or dead address)
-    mint_shares(&env, &env.current_contract_address(), MINIMUM_LIQUIDITY);
-    mint_shares(&env, &depositor, user_shares);
-    set_total_shares(&env, initial_shares);
-} else {
-    // Subsequent deposits: (amount * total_shares) / reserve (use checked/wide arithmetic like i128/u128 or I256)
-    let shares_to_mint: i128 = compute_subsequent_shares(amount_a, amount_b, reserve_a, reserve_b, total_shares)?;
-
-    if shares_to_mint <= 0 {
-        return Err(Error::ZeroSharesMinted);
-    }
-
-    mint_shares(&env, &depositor, shares_to_mint);
-    set_total_shares(&env, total_shares + shares_to_mint);
 }

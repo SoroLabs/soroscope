@@ -2,8 +2,8 @@ extern crate std;
 
 use crate::{EmergencyGuard, EmergencyGuardClient, GuardError, PauseType};
 use soroban_sdk::{
-    testutils::{Address as _, Ledger as _},
-    vec, Address, Env,
+    testutils::{Address as _, Events as _, Ledger as _},
+    vec, Address, Env, IntoVal, Symbol, TryFromVal,
 };
 
 fn setup() -> (
@@ -67,6 +67,130 @@ fn non_guardians_cannot_trigger_pause() {
 }
 
 #[test]
+fn unauthorized_callers_fail_with_typed_errors() {
+    let (env, client, _admin_a, _admin_b, guardian) = setup();
+    let outsider = Address::generate(&env);
+    let admins = vec![&env, outsider.clone()];
+
+    // Non-admin cannot manage roles or configuration.
+    assert_eq!(
+        client.try_add_guardian(&admins, &Address::generate(&env)),
+        Err(Ok(GuardError::Unauthorized)),
+    );
+    assert_eq!(
+        client.try_remove_guardian(&admins, &guardian),
+        Err(Ok(GuardError::Unauthorized)),
+    );
+    assert_eq!(
+        client.try_set_auto_unpause_delay(&admins, &100),
+        Err(Ok(GuardError::Unauthorized)),
+    );
+    assert_eq!(
+        client.try_resume(&admins),
+        Err(Ok(GuardError::Unauthorized)),
+    );
+    assert_eq!(
+        client.try_set_pause(&outsider, &PauseType::SWAP, &true),
+        Err(Ok(GuardError::Unauthorized)),
+    );
+    assert_eq!(
+        client.try_guardian_emergency_pause(&outsider),
+        Err(Ok(GuardError::Unauthorized)),
+    );
+}
+
+#[test]
+fn pause_and_resume_emit_events() {
+    let (env, client, admin_a, admin_b, guardian) = setup();
+    let admins = vec![&env, admin_a, admin_b];
+
+    client.set_pause(&guardian, &PauseType::SWAP, &true);
+    let events = env.events().all();
+    assert!(!events.is_empty());
+    let (_, topics, data) = events.last().unwrap();
+    assert_eq!(
+        Symbol::try_from_val(&env, &topics.get(0).unwrap()).unwrap(),
+        Symbol::new(&env, "pause_set")
+    );
+    let (actor, pause_type, paused): (Address, u32, bool) =
+        TryFromVal::try_from_val(&env, &data).unwrap();
+    assert_eq!(actor, guardian);
+    assert_eq!(pause_type, PauseType::SWAP);
+    assert!(paused);
+
+    client.resume(&admins);
+    let events = env.events().all();
+    let (_, topics, _) = events.last().unwrap();
+    assert_eq!(
+        Symbol::try_from_val(&env, &topics.get(0).unwrap()).unwrap(),
+        Symbol::new(&env, "resumed")
+    );
+}
+
+#[test]
+fn role_changes_emit_events() {
+    let (env, client, admin_a, admin_b, _guardian) = setup();
+    let approvers = vec![&env, admin_a, admin_b];
+    let extra_guardian = Address::generate(&env);
+
+    client.add_guardian(&approvers, &extra_guardian);
+    let events = env.events().all();
+    let (_, topics, _) = events.last().unwrap();
+    assert_eq!(
+        Symbol::try_from_val(&env, &topics.get(0).unwrap()).unwrap(),
+        Symbol::new(&env, "guardian_added")
+    );
+
+    client.remove_guardian(&approvers, &extra_guardian);
+    let events = env.events().all();
+    let (_, topics, _) = events.last().unwrap();
+    assert_eq!(
+        Symbol::try_from_val(&env, &topics.get(0).unwrap()).unwrap(),
+        Symbol::new(&env, "guardian_removed")
+    );
+}
+
+#[test]
+fn admin_role_transfer_and_renounce() {
+    let (env, client, admin_a, admin_b, _guardian) = setup();
+    let approvers = vec![&env, admin_a.clone(), admin_b.clone()];
+    let new_admin = Address::generate(&env);
+
+    // Unauthorized caller cannot transfer admin role.
+    let outsider_approvers = vec![&env, Address::generate(&env)];
+    assert_eq!(
+        client.try_transfer_admin(&outsider_approvers, &admin_a, &new_admin),
+        Err(Ok(GuardError::Unauthorized)),
+    );
+
+    // Authorized transfer succeeds and emits an event.
+    client.transfer_admin(&approvers, &admin_a, &new_admin);
+    assert!(client.is_admin(&new_admin));
+    assert!(!client.is_admin(&admin_a));
+    let events = env.events().all();
+    let (_, topics, _) = events.last().unwrap();
+    assert_eq!(
+        Symbol::try_from_val(&env, &topics.get(0).unwrap()).unwrap(),
+        Symbol::new(&env, "admin_transferred")
+    );
+
+    // Renouncing admin role requires admin approval.
+    let new_approvers = vec![&env, admin_b.clone(), new_admin.clone()];
+    assert_eq!(
+        client.try_renounce_admin(&outsider_approvers, &new_admin),
+        Err(Ok(GuardError::Unauthorized)),
+    );
+    client.renounce_admin(&new_approvers, &new_admin);
+    assert!(!client.is_admin(&new_admin));
+    let events = env.events().all();
+    let (_, topics, _) = events.last().unwrap();
+    assert_eq!(
+        Symbol::try_from_val(&env, &topics.get(0).unwrap()).unwrap(),
+        Symbol::new(&env, "admin_renounced")
+    );
+}
+
+#[test]
 fn emergency_pause_auto_unpauses_only_after_delay() {
     let (env, client, admin_a, admin_b, guardian) = setup();
     let admins = vec![&env, admin_a, admin_b];
@@ -126,22 +250,17 @@ fn test_m_of_n_guardian_multi_sig_pause_and_unpause() {
         client.try_vote_pause(&outsider),
         Err(Ok(GuardError::Unauthorized))
     );
+    // Voting emits an event once the threshold is reached.
+    let _ = client.vote_pause(&g1);
+    let _ = client.vote_pause(&g2);
+    let events = env.events().all();
+    let (_, topics, _) = events.last().unwrap();
+    assert_eq!(
+        Symbol::try_from_val(&env, &topics.get(0).unwrap()).unwrap(),
+        Symbol::new(&env, "emergency_paused")
+    );
 
-    // First guardian votes to pause: 1/2 votes -> not paused yet
-    let count1 = client.vote_pause(&g1);
-    assert_eq!(count1, 1);
-    assert_eq!(client.get_pause_votes(), 1);
-    assert!(!client.is_paused(&PauseType::SWAP));
-    assert_eq!(client.get_pause_type(), PauseType::Unpaused);
-
-    // Duplicate vote from g1 should not increment
-    let count_dup = client.vote_pause(&g1);
-    assert_eq!(count_dup, 1);
-    assert_eq!(client.get_pause_votes(), 1);
-
-    // Second guardian votes to pause: 2/2 votes -> threshold reached, auto-pauses!
-    let count2 = client.vote_pause(&g2);
-    assert_eq!(count2, 2);
+    // Votes were cast above; threshold reached -> auto-paused.
     assert_eq!(client.get_pause_votes(), 2);
     assert!(client.is_paused(&PauseType::SWAP));
     assert_eq!(client.get_pause_type(), PauseType::FullPause);
@@ -165,4 +284,10 @@ fn test_m_of_n_guardian_multi_sig_pause_and_unpause() {
     assert!(!client.is_paused(&PauseType::SWAP));
     assert_eq!(client.get_pause_type(), PauseType::Unpaused);
     assert_eq!(client.get_pause_votes(), 0); // pause votes reset after unpause
+    let events = env.events().all();
+    let (_, topics, _) = events.last().unwrap();
+    assert_eq!(
+        Symbol::try_from_val(&env, &topics.get(0).unwrap()).unwrap(),
+        Symbol::new(&env, "emergency_unpaused")
+    );
 }

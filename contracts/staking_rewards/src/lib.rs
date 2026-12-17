@@ -96,6 +96,31 @@ pub struct AdminWithdrawEvent {
     pub amount: i128,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[contracttype]
+pub struct InitializeEvent {
+    pub owner: Address,
+    pub staking_token: Address,
+    pub reward_token: Address,
+    pub initial_rate: i128,
+    pub epoch_decay_percent: i128,
+    pub epoch_length: u32,
+    pub start_block: u32,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[contracttype]
+pub struct PenaltyFeeUpdatedEvent {
+    pub fee_bps: u32,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[contracttype]
+pub struct AdminChangedEvent {
+    pub admin: Address,
+    pub added: bool,
+}
+
 // ── Helper Math Functions ─────────────────────────────────────
 
 fn fixed_pow_int(base: Fixed, mut exp: u32) -> Result<Fixed, ContractError> {
@@ -398,7 +423,21 @@ impl StakingRewards {
         // (e.g. PauseType::CLAIM_REWARDS) can be toggled by the owner.
         // Threshold of 1 means the single owner can trigger any pause.
         let admins = soroban_sdk::vec![&e, config.owner.clone()];
-        EmergencyGuard::initialize(e, admins, 1).map_err(|_| ContractError::AlreadyInitialized)?;
+        EmergencyGuard::initialize(e.clone(), admins, 1)
+            .map_err(|_| ContractError::AlreadyInitialized)?;
+
+        e.events().publish(
+            (Symbol::new(&e, "initialize"), owner.clone()),
+            InitializeEvent {
+                owner,
+                staking_token: config.staking_token,
+                reward_token: config.reward_token,
+                initial_rate,
+                epoch_decay_percent,
+                epoch_length,
+                start_block,
+            },
+        );
 
         Ok(())
     }
@@ -640,7 +679,11 @@ impl StakingRewards {
             return Ok(0);
         }
 
-        let state: UserStakingState = e.storage().persistent().get(&state_key).unwrap();
+        let state: UserStakingState = e
+            .storage()
+            .persistent()
+            .get(&state_key)
+            .ok_or(ContractError::NotInitialized)?;
         let staked_amount = state.staked_amount;
 
         // Update total staked
@@ -666,8 +709,17 @@ impl StakingRewards {
             .instance()
             .get(&DataKey::PenaltyFeeBps)
             .unwrap_or(0);
-        let penalty = (staked_amount as u128 * penalty_fee_bps as u128 / 10000) as i128;
-        let payout = staked_amount - penalty;
+        let penalty_u128 = (staked_amount as u128)
+            .checked_mul(penalty_fee_bps as u128)
+            .ok_or(ContractError::Overflow)?
+            / 10000;
+        if penalty_u128 > i128::MAX as u128 {
+            return Err(ContractError::Overflow);
+        }
+        let penalty = penalty_u128 as i128;
+        let payout = staked_amount
+            .checked_sub(penalty)
+            .ok_or(ContractError::Overflow)?;
 
         // Wipe user state entirely (forfeiting rewards)
         e.storage().persistent().remove(&state_key);
@@ -726,7 +778,9 @@ impl StakingRewards {
             0
         };
 
-        let max_withdrawable = total_reward_tokens - total_staked_principal;
+        let max_withdrawable = total_reward_tokens
+            .checked_sub(total_staked_principal)
+            .ok_or(ContractError::WithdrawExceedsSurplus)?;
         if amount > max_withdrawable {
             return Err(ContractError::WithdrawExceedsSurplus);
         }
@@ -771,6 +825,12 @@ impl StakingRewards {
         e.storage()
             .instance()
             .set(&DataKey::PenaltyFeeBps, &fee_bps);
+
+        e.events().publish(
+            (Symbol::new(&e, "penalty_fee_updated"),),
+            PenaltyFeeUpdatedEvent { fee_bps },
+        );
+
         Ok(())
     }
 
@@ -949,7 +1009,17 @@ impl StakingRewards {
         new_admin: Address,
     ) -> Result<(), ContractError> {
         DefaultEmergencyGuard::add_admin(&e, approvers, new_admin)
-            .map_err(|_| ContractError::Paused)
+            .map_err(|_| ContractError::Paused)?;
+
+        e.events().publish(
+            (Symbol::new(&e, "admin_added"), new_admin.clone()),
+            AdminChangedEvent {
+                admin: new_admin,
+                added: true,
+            },
+        );
+
+        Ok(())
     }
 
     /// Remove admin (multi-sig required).
@@ -969,7 +1039,18 @@ impl StakingRewards {
         approvers: Vec<Address>,
         admin: Address,
     ) -> Result<(), ContractError> {
-        DefaultEmergencyGuard::remove_admin(&e, approvers, admin).map_err(|_| ContractError::Paused)
+        DefaultEmergencyGuard::remove_admin(&e, approvers, admin.clone())
+            .map_err(|_| ContractError::Paused)?;
+
+        e.events().publish(
+            (Symbol::new(&e, "admin_removed"), admin.clone()),
+            AdminChangedEvent {
+                admin,
+                added: false,
+            },
+        );
+
+        Ok(())
     }
 
     /// Rotate admin (multi-sig required).
@@ -991,8 +1072,25 @@ impl StakingRewards {
         old_admin: Address,
         new_admin: Address,
     ) -> Result<(), ContractError> {
-        DefaultEmergencyGuard::rotate_admin(&e, approvers, old_admin, new_admin)
-            .map_err(|_| ContractError::Paused)
+        DefaultEmergencyGuard::rotate_admin(&e, approvers, old_admin.clone(), new_admin.clone())
+            .map_err(|_| ContractError::Paused)?;
+
+        e.events().publish(
+            (Symbol::new(&e, "admin_removed"), old_admin.clone()),
+            AdminChangedEvent {
+                admin: old_admin,
+                added: false,
+            },
+        );
+        e.events().publish(
+            (Symbol::new(&e, "admin_added"), new_admin.clone()),
+            AdminChangedEvent {
+                admin: new_admin,
+                added: true,
+            },
+        );
+
+        Ok(())
     }
 
     /// Granularly pause or unpause the claim_rewards operation (owner only).
@@ -1014,8 +1112,15 @@ impl StakingRewards {
         // `EmergencyGuard::set_pause` performs the ownership auth check itself,
         // so we pass the owner through directly to avoid double-auth failures
         // when the same signer is reused within the same transaction.
-        EmergencyGuard::set_pause(e, config.owner, PauseType::CLAIM_REWARDS, paused)
-            .map_err(|_| ContractError::Paused)
+        EmergencyGuard::set_pause(e.clone(), config.owner, PauseType::CLAIM_REWARDS, paused)
+            .map_err(|_| ContractError::Paused)?;
+
+        e.events().publish(
+            (Symbol::new(&e, "claim_rewards_paused"),),
+            PausedEvent { paused },
+        );
+
+        Ok(())
     }
 
     // ── View Functions ──────────────────────────────────────────
@@ -1030,11 +1135,9 @@ impl StakingRewards {
     /// `i128` - Amount of principal tokens currently staked by user.
     pub fn get_staked_balance(e: Env, user: Address) -> i128 {
         let state_key = DataKey::UserState(user);
-        if e.storage().persistent().has(&state_key) {
-            let state: UserStakingState = e.storage().persistent().get(&state_key).unwrap();
-            state.staked_amount
-        } else {
-            0
+        match e.storage().persistent().get::<_, UserStakingState>(&state_key) {
+            Some(state) => state.staked_amount,
+            None => 0,
         }
     }
 
@@ -1048,11 +1151,9 @@ impl StakingRewards {
     /// `i128` - Accrued reward amount stored during previous interaction.
     pub fn get_accrued_rewards(e: Env, user: Address) -> i128 {
         let state_key = DataKey::UserState(user);
-        if e.storage().persistent().has(&state_key) {
-            let state: UserStakingState = e.storage().persistent().get(&state_key).unwrap();
-            state.accrued_rewards
-        } else {
-            0
+        match e.storage().persistent().get::<_, UserStakingState>(&state_key) {
+            Some(state) => state.accrued_rewards,
+            None => 0,
         }
     }
 
@@ -1065,18 +1166,16 @@ impl StakingRewards {
     /// # Returns
     /// `i128` - Real-time total rewards pending claim.
     pub fn get_pending_rewards(e: Env, user: Address) -> i128 {
-        let config_res = Self::get_config(e.clone());
-        if config_res.is_err() {
-            return 0;
-        }
-        let config = config_res.unwrap();
+        let config = match Self::get_config(e.clone()) {
+            Ok(config) => config,
+            Err(_) => return 0,
+        };
         let state_key = DataKey::UserState(user);
 
-        if !e.storage().persistent().has(&state_key) {
-            return 0;
-        }
-
-        let state: UserStakingState = e.storage().persistent().get(&state_key).unwrap();
+        let state: UserStakingState = match e.storage().persistent().get(&state_key) {
+            Some(state) => state,
+            None => return 0,
+        };
         let t_curr = e.ledger().sequence();
 
         if state.staked_amount > 0 && t_curr > state.last_update_block {
@@ -1122,14 +1221,13 @@ impl StakingRewards {
         user: &Address,
     ) -> Result<UserStakingState, ContractError> {
         let state_key = DataKey::UserState(user.clone());
-        let mut state = if e.storage().persistent().has(&state_key) {
-            e.storage().persistent().get(&state_key).unwrap()
-        } else {
-            UserStakingState {
+        let mut state = match e.storage().persistent().get::<_, UserStakingState>(&state_key) {
+            Some(state) => state,
+            None => UserStakingState {
                 staked_amount: 0,
                 accrued_rewards: 0,
                 last_update_block: e.ledger().sequence().max(config.start_block),
-            }
+            },
         };
 
         let t_curr = e.ledger().sequence();

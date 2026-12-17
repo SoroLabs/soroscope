@@ -4,8 +4,8 @@ extern crate std;
 
 use super::*;
 use soroban_sdk::{
-    testutils::{Address as _, Ledger},
-    Address, BytesN, Env, String, Vec,
+    testutils::{Address as _, Events, Ledger},
+    Address, BytesN, Env, IntoVal, String, Symbol, Val, Vec,
 };
 
 fn setup(identity_required: bool) -> (Env, Address, Address, Address, Address) {
@@ -498,4 +498,146 @@ fn execute_proposal_fails_when_quorum_met_but_majority_against() {
         client.try_execute_proposal(&proposal.id, &approvals),
         Err(Ok(Error::ProposalNotPassed))
     );
+}
+
+#[test]
+fn initialize_emits_event_and_rejects_double_init() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract_id = env.register(GovernanceContract, ());
+    let admin = Address::generate(&env);
+    let client = GovernanceContractClient::new(&env, &contract_id);
+
+    client.initialize(&admin, &9, &false);
+
+    let events = env.events().all();
+    let last = events.last().unwrap();
+    assert_eq!(last.0, contract_id);
+    assert_eq!(
+        last.1,
+        Vec::from_array(&env, [(Symbol::new(&env, "init"), admin.clone()).into_val(&env)])
+    );
+
+    assert_eq!(
+        client.try_initialize(&admin, &9, &false),
+        Err(Ok(Error::AlreadyInitialized))
+    );
+}
+
+#[test]
+fn proposal_creation_and_vote_emit_events() {
+    let (env, contract_id, _admin, voter, _) = setup(true);
+    let client = GovernanceContractClient::new(&env, &contract_id);
+    client.register_voter(&voter, &16, &make_identity(&env, 81));
+
+    env.ledger().with_mut(|ledger| ledger.sequence_number = 20);
+    let proposal = client.create_proposal(
+        &String::from_str(&env, "Evented proposal"),
+        &String::from_str(&env, "Emits creation event"),
+        &30,
+    );
+
+    let created = env.events().all();
+    let created_event = created.last().unwrap();
+    assert_eq!(created_event.0, contract_id);
+    assert_eq!(
+        created_event.1,
+        Vec::from_array(
+            &env,
+            [(
+                Symbol::new(&env, "proposal_created"),
+                proposal.id,
+                voter.clone()
+            )
+                .into_val(&env)]
+        )
+    );
+
+    client.cast_vote(&proposal.id, &voter, &true, &4);
+    let voted = env.events().all();
+    let voted_event = voted.last().unwrap();
+    assert_eq!(voted_event.0, contract_id);
+    assert_eq!(
+        voted_event.1,
+        Vec::from_array(
+            &env,
+            [(
+                Symbol::new(&env, "vote_cast"),
+                proposal.id,
+                voter.clone()
+            )
+                .into_val(&env)]
+        )
+    );
+}
+
+#[test]
+fn execution_emits_event() {
+    let (env, contract_id, admin_a, admin_b, _) = setup_multisig();
+    let client = GovernanceContractClient::new(&env, &contract_id);
+    let proposal = expired_proposal(&client, &env);
+
+    let executed = client.execute_proposal(&proposal.id, &approvals(&env, &admin_a, &admin_b));
+    assert_eq!(executed.state, ProposalState::Executed);
+
+    let events = env.events().all();
+    let last = events.last().unwrap();
+    assert_eq!(last.0, contract_id);
+    assert_eq!(
+        last.1,
+        Vec::from_array(
+            &env,
+            [(Symbol::new(&env, "proposal_executed"), proposal.id).into_val(&env)]
+        )
+    );
+}
+
+#[test]
+fn unauthorized_callers_cannot_invoke_admin_functions() {
+    let env = Env::default();
+    let contract_id = env.register(GovernanceContract, ());
+    let admin = Address::generate(&env);
+    let outsider = Address::generate(&env);
+    let client = GovernanceContractClient::new(&env, &contract_id);
+
+    // No auth mocked: initialize must fail auth for any caller.
+    assert!(client.try_initialize(&admin, &9, &false).is_err());
+
+    env.mock_all_auths();
+    client.initialize(&admin, &9, &false);
+
+    // Outsider cannot change privileged configuration.
+    assert_eq!(
+        client.try_set_grace_period(&outsider, &5),
+        Err(Ok(Error::Unauthorized))
+    );
+    assert_eq!(
+        client.try_set_veto_guardian(&outsider, &outsider),
+        Err(Ok(Error::Unauthorized))
+    );
+}
+
+#[test]
+fn admin_transfer_and_renounce_flows_are_enforced() {
+    let (env, contract_id, admin, _, outsider) = setup(false);
+    let client = GovernanceContractClient::new(&env, &contract_id);
+
+    // Only the current admin may transfer admin rights.
+    assert_eq!(
+        client.try_transfer_admin(&outsider, &outsider),
+        Err(Ok(Error::Unauthorized))
+    );
+
+    client.transfer_admin(&admin, &outsider);
+    assert_eq!(client.get_admin(), outsider);
+
+    // The previous admin no longer has privileges.
+    assert_eq!(
+        client.try_set_grace_period(&admin, &5),
+        Err(Ok(Error::Unauthorized))
+    );
+
+    // Renouncing admin leaves the contract without an admin.
+    client.renounce_admin(&outsider);
+    assert_eq!(client.try_get_admin(), Err(Ok(Error::Unauthorized)));
 }

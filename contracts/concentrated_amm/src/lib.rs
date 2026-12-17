@@ -1,5 +1,5 @@
 #![no_std]
-use soroban_sdk::{contract, contracterror, contractimpl, contracttype, Address, Env, String};
+use soroban_sdk::{contract, contracterror, contractimpl, contracttype, symbol_short, Address, Env, String};
 
 mod math;
 use math::*;
@@ -7,18 +7,84 @@ use math::*;
 #[cfg(test)]
 mod test;
 
+/// Standardized error codes for the concentrated AMM.
+///
+/// Error code ranges (shared convention across contracts):
+/// - 1..=99:   initialization / lifecycle errors
+/// - 100..=199: validation / input errors
+/// - 200..=299: authorization errors
+/// - 300..=399: arithmetic / math errors
+/// - 400..=499: state / liquidity errors
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
 #[repr(u32)]
 pub enum Error {
+    // 1..=99: initialization / lifecycle
     AlreadyInitialized = 1,
     NotInitialized = 2,
-    InvalidTickRange = 3,
-    InsufficientAmount = 4,
-    SlippageExceeded = 5,
-    InvalidFee = 6,
-    MathError = 7,
-    LiquidityUnderflow = 8,
+    // 100..=199: validation / input
+    InvalidTickRange = 100,
+    InsufficientAmount = 101,
+    SlippageExceeded = 102,
+    InvalidFee = 103,
+    // 200..=299: authorization
+    Unauthorized = 200,
+    // 300..=399: arithmetic / math
+    MathError = 300,
+    // 400..=499: state / liquidity
+    LiquidityUnderflow = 400,
+}
+
+/// Event emitted when the pool is initialized.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InitializedEvent {
+    pub token_a: Address,
+    pub token_b: Address,
+    pub fee_bps: u32,
+    pub tick_spacing: i32,
+    pub initial_tick: i32,
+}
+
+/// Event emitted when liquidity is minted into a position.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MintEvent {
+    pub to: Address,
+    pub tick_lower: i32,
+    pub tick_upper: i32,
+    pub liquidity: u128,
+    pub amount_a: u128,
+    pub amount_b: u128,
+}
+
+/// Event emitted when liquidity is burned from a position.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BurnEvent {
+    pub from: Address,
+    pub tick_lower: i32,
+    pub tick_upper: i32,
+    pub liquidity: u128,
+    pub amount_a: u128,
+    pub amount_b: u128,
+}
+
+/// Event emitted when a swap is executed.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SwapEvent {
+    pub to: Address,
+    pub zero_for_one: bool,
+    pub amount_in: u128,
+    pub amount_out: u128,
+}
+
+/// Event emitted when the pool is paused or unpaused.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PauseEvent {
+    pub paused: bool,
 }
 
 impl From<MathError> for Error {
@@ -79,6 +145,8 @@ pub enum DataKey {
     Tick(i32),
     TickBitmap(i32),
     Position(Address, i32, i32), // Owner, TickLower, TickUpper
+    Admin,
+    Paused,
 }
 
 #[contract]
@@ -101,6 +169,12 @@ impl ConcentratedAmm {
         if initial_tick < MIN_TICK || initial_tick > MAX_TICK {
             return Err(Error::InvalidTickRange);
         }
+        if fee_bps > 10000 {
+            return Err(Error::InvalidFee);
+        }
+        if tick_spacing <= 0 {
+            return Err(Error::InvalidTickRange);
+        }
 
         e.storage().instance().set(&DataKey::TokenA, &token_a);
         e.storage().instance().set(&DataKey::TokenB, &token_b);
@@ -121,8 +195,51 @@ impl ConcentratedAmm {
         e.storage()
             .instance()
             .set(&DataKey::FeeGrowthGlobal1, &0u128);
+        e.storage().instance().set(&DataKey::Paused, &false);
+
+        e.events().publish(
+            (symbol_short!("init"),),
+            InitializedEvent {
+                token_a,
+                token_b,
+                fee_bps,
+                tick_spacing,
+                initial_tick,
+            },
+        );
 
         Ok(())
+    }
+
+    /// Set the admin address. Only callable once, by the provided admin.
+    pub fn set_admin(e: Env, admin: Address) -> Result<(), Error> {
+        admin.require_auth();
+        if e.storage().instance().has(&DataKey::Admin) {
+            return Err(Error::AlreadyInitialized);
+        }
+        e.storage().instance().set(&DataKey::Admin, &admin);
+        Ok(())
+    }
+
+    /// Pause or unpause the pool. Requires admin authorization.
+    pub fn set_paused(e: Env, paused: bool) -> Result<(), Error> {
+        let admin: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .ok_or(Error::NotInitialized)?;
+        admin.require_auth();
+        e.storage().instance().set(&DataKey::Paused, &paused);
+        e.events().publish((symbol_short!("pause"),), PauseEvent { paused });
+        Ok(())
+    }
+
+    /// Returns whether the pool is paused.
+    pub fn is_paused(e: Env) -> bool {
+        e.storage()
+            .instance()
+            .get(&DataKey::Paused)
+            .unwrap_or(false)
     }
 
     pub fn mint(
@@ -134,6 +251,10 @@ impl ConcentratedAmm {
         amount_b_desired: u128,
     ) -> Result<(u128, u128, u128), Error> {
         to.require_auth();
+
+        if e.storage().instance().get(&DataKey::Paused).unwrap_or(false) {
+            return Err(Error::Unauthorized);
+        }
 
         let tick_spacing: i32 = e
             .storage()
@@ -150,12 +271,16 @@ impl ConcentratedAmm {
             return Err(Error::InvalidTickRange);
         }
 
-        let current_tick: i32 = e.storage().instance().get(&DataKey::CurrentTick).unwrap();
+        let current_tick: i32 = e
+            .storage()
+            .instance()
+            .get(&DataKey::CurrentTick)
+            .ok_or(Error::NotInitialized)?;
         let current_sqrt_price: u128 = e
             .storage()
             .instance()
             .get(&DataKey::CurrentSqrtPrice)
-            .unwrap();
+            .ok_or(Error::NotInitialized)?;
 
         let sqrt_ratio_ax64 = get_sqrt_ratio_at_tick(tick_lower)?;
         let sqrt_ratio_bx64 = get_sqrt_ratio_at_tick(tick_upper)?;
@@ -207,8 +332,16 @@ impl ConcentratedAmm {
             return Err(Error::InsufficientAmount);
         }
 
-        let token_a: Address = e.storage().instance().get(&DataKey::TokenA).unwrap();
-        let token_b: Address = e.storage().instance().get(&DataKey::TokenB).unwrap();
+        let token_a: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::TokenA)
+            .ok_or(Error::NotInitialized)?;
+        let token_b: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::TokenB)
+            .ok_or(Error::NotInitialized)?;
 
         if amount_a > 0 {
             let client_a = soroban_sdk::token::Client::new(&e, &token_a);
@@ -223,12 +356,12 @@ impl ConcentratedAmm {
             .storage()
             .instance()
             .get(&DataKey::FeeGrowthGlobal0)
-            .unwrap();
+            .ok_or(Error::NotInitialized)?;
         let fg1: u128 = e
             .storage()
             .instance()
             .get(&DataKey::FeeGrowthGlobal1)
-            .unwrap();
+            .ok_or(Error::NotInitialized)?;
 
         let flipped_lower = Self::update_tick(
             &e,
@@ -300,6 +433,18 @@ impl ConcentratedAmm {
                 .set(&DataKey::Liquidity, &(current_liq + liquidity));
         }
 
+        e.events().publish(
+            (symbol_short!("mint"),),
+            MintEvent {
+                to,
+                tick_lower,
+                tick_upper,
+                liquidity,
+                amount_a,
+                amount_b,
+            },
+        );
+
         Ok((liquidity, amount_a, amount_b))
     }
 
@@ -311,6 +456,10 @@ impl ConcentratedAmm {
         liquidity: u128,
     ) -> Result<(u128, u128), Error> {
         from.require_auth();
+
+        if e.storage().instance().get(&DataKey::Paused).unwrap_or(false) {
+            return Err(Error::Unauthorized);
+        }
 
         if tick_lower < MIN_TICK || tick_upper > MAX_TICK || tick_lower >= tick_upper {
             return Err(Error::InvalidTickRange);
@@ -327,22 +476,26 @@ impl ConcentratedAmm {
             return Err(Error::InsufficientAmount);
         }
 
-        let current_tick: i32 = e.storage().instance().get(&DataKey::CurrentTick).unwrap();
+        let current_tick: i32 = e
+            .storage()
+            .instance()
+            .get(&DataKey::CurrentTick)
+            .ok_or(Error::NotInitialized)?;
         let current_sqrt_price: u128 = e
             .storage()
             .instance()
             .get(&DataKey::CurrentSqrtPrice)
-            .unwrap();
+            .ok_or(Error::NotInitialized)?;
         let fg0: u128 = e
             .storage()
             .instance()
             .get(&DataKey::FeeGrowthGlobal0)
-            .unwrap();
+            .ok_or(Error::NotInitialized)?;
         let fg1: u128 = e
             .storage()
             .instance()
             .get(&DataKey::FeeGrowthGlobal1)
-            .unwrap();
+            .ok_or(Error::NotInitialized)?;
 
         let sqrt_ratio_ax64 = get_sqrt_ratio_at_tick(tick_lower)?;
         let sqrt_ratio_bx64 = get_sqrt_ratio_at_tick(tick_upper)?;
@@ -386,7 +539,11 @@ impl ConcentratedAmm {
             e.storage().persistent().extend_ttl(&pos_key, 100, 100);
         }
 
-        let tick_spacing: i32 = e.storage().instance().get(&DataKey::TickSpacing).unwrap();
+        let tick_spacing: i32 = e
+            .storage()
+            .instance()
+            .get(&DataKey::TickSpacing)
+            .ok_or(Error::NotInitialized)?;
         let flipped_lower = Self::update_tick(
             &e,
             tick_lower,
@@ -415,13 +572,22 @@ impl ConcentratedAmm {
 
         if current_tick >= tick_lower && current_tick < tick_upper {
             let current_liq: u128 = e.storage().instance().get(&DataKey::Liquidity).unwrap_or(0);
-            e.storage()
-                .instance()
-                .set(&DataKey::Liquidity, &(current_liq - liquidity));
+            let new_liq = current_liq
+                .checked_sub(liquidity)
+                .ok_or(Error::LiquidityUnderflow)?;
+            e.storage().instance().set(&DataKey::Liquidity, &new_liq);
         }
 
-        let token_a: Address = e.storage().instance().get(&DataKey::TokenA).unwrap();
-        let token_b: Address = e.storage().instance().get(&DataKey::TokenB).unwrap();
+        let token_a: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::TokenA)
+            .ok_or(Error::NotInitialized)?;
+        let token_b: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::TokenB)
+            .ok_or(Error::NotInitialized)?;
 
         if amount_a > 0 {
             let client_a = soroban_sdk::token::Client::new(&e, &token_a);
@@ -431,6 +597,18 @@ impl ConcentratedAmm {
             let client_b = soroban_sdk::token::Client::new(&e, &token_b);
             client_b.transfer(&e.current_contract_address(), &from, &(amount_b as i128));
         }
+
+        e.events().publish(
+            (symbol_short!("burn"),),
+            BurnEvent {
+                from,
+                tick_lower,
+                tick_upper,
+                liquidity,
+                amount_a,
+                amount_b,
+            },
+        );
 
         Ok((amount_a, amount_b))
     }
@@ -454,17 +632,21 @@ impl ConcentratedAmm {
             .get(&pos_key)
             .ok_or(Error::InsufficientAmount)?;
 
-        let current_tick: i32 = e.storage().instance().get(&DataKey::CurrentTick).unwrap();
+        let current_tick: i32 = e
+            .storage()
+            .instance()
+            .get(&DataKey::CurrentTick)
+            .ok_or(Error::NotInitialized)?;
         let fg0: u128 = e
             .storage()
             .instance()
             .get(&DataKey::FeeGrowthGlobal0)
-            .unwrap();
+            .ok_or(Error::NotInitialized)?;
         let fg1: u128 = e
             .storage()
             .instance()
             .get(&DataKey::FeeGrowthGlobal1)
-            .unwrap();
+            .ok_or(Error::NotInitialized)?;
 
         let (fee_growth_inside_0, fee_growth_inside_1) =
             Self::get_fee_growth_inside(&e, tick_lower, tick_upper, current_tick, fg0, fg1);
@@ -497,8 +679,16 @@ impl ConcentratedAmm {
             e.storage().persistent().extend_ttl(&pos_key, 100, 100);
         }
 
-        let token_a: Address = e.storage().instance().get(&DataKey::TokenA).unwrap();
-        let token_b: Address = e.storage().instance().get(&DataKey::TokenB).unwrap();
+        let token_a: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::TokenA)
+            .ok_or(Error::NotInitialized)?;
+        let token_b: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::TokenB)
+            .ok_or(Error::NotInitialized)?;
 
         if amount_0 > 0 {
             let client_a = soroban_sdk::token::Client::new(&e, &token_a);
@@ -520,6 +710,10 @@ impl ConcentratedAmm {
     ) -> Result<(u128, u128), Error> {
         to.require_auth();
 
+        if e.storage().instance().get(&DataKey::Paused).unwrap_or(false) {
+            return Err(Error::Unauthorized);
+        }
+
         let token_a: Address = e
             .storage()
             .instance()
@@ -530,26 +724,42 @@ impl ConcentratedAmm {
             .instance()
             .get(&DataKey::TokenB)
             .ok_or(Error::NotInitialized)?;
-        let fee_bps: u32 = e.storage().instance().get(&DataKey::FeeBps).unwrap();
-        let tick_spacing: i32 = e.storage().instance().get(&DataKey::TickSpacing).unwrap();
+        let fee_bps: u32 = e
+            .storage()
+            .instance()
+            .get(&DataKey::FeeBps)
+            .ok_or(Error::NotInitialized)?;
+        let tick_spacing: i32 = e
+            .storage()
+            .instance()
+            .get(&DataKey::TickSpacing)
+            .ok_or(Error::NotInitialized)?;
 
         let mut current_sqrt_price: u128 = e
             .storage()
             .instance()
             .get(&DataKey::CurrentSqrtPrice)
-            .unwrap();
-        let mut current_tick: i32 = e.storage().instance().get(&DataKey::CurrentTick).unwrap();
-        let mut liquidity: u128 = e.storage().instance().get(&DataKey::Liquidity).unwrap();
+            .ok_or(Error::NotInitialized)?;
+        let mut current_tick: i32 = e
+            .storage()
+            .instance()
+            .get(&DataKey::CurrentTick)
+            .ok_or(Error::NotInitialized)?;
+        let mut liquidity: u128 = e
+            .storage()
+            .instance()
+            .get(&DataKey::Liquidity)
+            .ok_or(Error::NotInitialized)?;
         let mut fg0: u128 = e
             .storage()
             .instance()
             .get(&DataKey::FeeGrowthGlobal0)
-            .unwrap();
+            .ok_or(Error::NotInitialized)?;
         let mut fg1: u128 = e
             .storage()
             .instance()
             .get(&DataKey::FeeGrowthGlobal1)
-            .unwrap();
+            .ok_or(Error::NotInitialized)?;
 
         let mut amount_remaining = amount_specified;
         let mut amount_in_total: u128 = 0;
@@ -675,7 +885,7 @@ impl ConcentratedAmm {
                     .storage()
                     .persistent()
                     .get(&DataKey::Tick(next_tick))
-                    .unwrap();
+                    .ok_or(Error::NotInitialized)?;
                 tick_info.fee_growth_outside_0 = fg0.wrapping_sub(tick_info.fee_growth_outside_0);
                 tick_info.fee_growth_outside_1 = fg1.wrapping_sub(tick_info.fee_growth_outside_1);
                 e.storage()
@@ -712,6 +922,16 @@ impl ConcentratedAmm {
             &e.current_contract_address(),
             &to,
             &(amount_out_total as i128),
+        );
+
+        e.events().publish(
+            (symbol_short!("swap"),),
+            SwapEvent {
+                to,
+                zero_for_one,
+                amount_in: amount_in_total,
+                amount_out: amount_out_total,
+            },
         );
 
         Ok((amount_in_total, amount_out_total))
