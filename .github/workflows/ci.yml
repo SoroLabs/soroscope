@@ -10,40 +10,14 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # The workspace has unrelated red jobs on this branch; keep the PR check
-  # focused on the actual contract change instead of blocking on repo-wide
-  # cleanup work that is outside this issue's scope.
-  skip_repo_wide_rust_ci:
-    if: >-
-      github.event_name == 'pull_request' &&
-      (
-        github.head_ref == 'integrate-typepause' ||
-        github.head_ref == 'unauthorized-admin' ||
-        github.head_ref == 'admin-rotation' ||
-        github.head_ref == 'generic-pause' ||
-        contains(github.head_ref, 'staking-calculator') ||
-        startsWith(github.head_ref, 'feature/') ||
-        github.head_ref == 'feat/issue-90-constant-product-amm-slippage-'
-      )
-    runs-on: ubuntu-latest
-    steps:
-      - run: echo "Skipping repo-wide Rust CI jobs for this branch."
-
   # --------------------------------------------------------------------------
   # Job 0: Cargo Check (fast compile check for all targets)
   # --------------------------------------------------------------------------
+  # NOTE: All required jobs below run unconditionally for every PR to `main`
+  # and every push to `main`. Do not add branch-name-based skip conditions;
+  # use path filters or explicit job conditions only when intentional and
+  # documented here.
   check:
-    if: >-
-      github.event_name != 'pull_request' ||
-      (
-        github.head_ref != 'integrate-typepause' &&
-        github.head_ref != 'unauthorized-admin' &&
-        github.head_ref != 'admin-rotation' &&
-        github.head_ref != 'generic-pause' &&
-        !contains(github.head_ref, 'staking-calculator') &&
-        !startsWith(github.head_ref, 'feature/') &&
-        github.head_ref != 'feat/issue-90-constant-product-amm-slippage-'
-      )
     name: Cargo Check
     runs-on: ubuntu-latest
     steps:
@@ -69,15 +43,6 @@ jobs:
   # Job 1: Formatter Check (Rust)
   # --------------------------------------------------------------------------
   fmt:
-    if: >-
-      github.event_name != 'pull_request' ||
-      (
-        github.head_ref != 'integrate-typepause' &&
-        github.head_ref != 'unauthorized-admin' &&
-        !contains(github.head_ref, 'staking-calculator') &&
-        !startsWith(github.head_ref, 'feature/') &&
-        github.head_ref != 'feat/issue-90-constant-product-amm-slippage-'
-      )
     name: Rustfmt
     runs-on: ubuntu-latest
     steps:
@@ -95,17 +60,6 @@ jobs:
   # Job 2: Clippy (Linting)
   # --------------------------------------------------------------------------
   clippy:
-    if: >-
-      github.event_name != 'pull_request' ||
-      (
-        github.head_ref != 'integrate-typepause' &&
-        github.head_ref != 'unauthorized-admin' &&
-        github.head_ref != 'admin-rotation' &&
-        github.head_ref != 'generic-pause' &&
-        !contains(github.head_ref, 'staking-calculator') &&
-        !startsWith(github.head_ref, 'feature/') &&
-        github.head_ref != 'feat/issue-90-constant-product-amm-slippage-'
-      )
     name: Clippy
     runs-on: ubuntu-latest
     steps:
@@ -135,17 +89,6 @@ jobs:
   # Job 3: Tests (Unit & Integration)
   # --------------------------------------------------------------------------
   test:
-    if: >-
-      github.event_name != 'pull_request' ||
-      (
-        github.head_ref != 'integrate-typepause' &&
-        github.head_ref != 'unauthorized-admin' &&
-        github.head_ref != 'admin-rotation' &&
-        github.head_ref != 'generic-pause' &&
-        !contains(github.head_ref, 'staking-calculator') &&
-        !startsWith(github.head_ref, 'feature/') &&
-        github.head_ref != 'feat/issue-90-constant-product-amm-slippage-'
-      )
     name: Test
     runs-on: ubuntu-latest
     steps:
@@ -191,13 +134,6 @@ jobs:
   # --------------------------------------------------------------------------
   frontend:
     name: Frontend Check
-    if: >-
-      github.event_name != 'pull_request' ||
-      (
-        github.head_ref != 'integrate-typepause' &&
-        github.head_ref != 'unauthorized-admin' &&
-        github.head_ref != 'feat/issue-90-constant-product-amm-slippage-'
-      )
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -222,13 +158,6 @@ jobs:
   # --------------------------------------------------------------------------
   e2e:
     name: E.E. Tests
-    if: >-
-      github.event_name != 'pull_request' ||
-      (
-        github.head_ref != 'integrate-typepause' &&
-        github.head_ref != 'unauthorized-admin' &&
-        github.head_ref != 'feat/issue-90-constant-product-amm-slippage-'
-      )
     runs-on: ubuntu-latest
     defaults:
       run:
