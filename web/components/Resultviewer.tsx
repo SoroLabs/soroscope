@@ -1,24 +1,54 @@
-import { Suspense, useState } from 'react';
+import { Suspense, useMemo, useState } from 'react';
 import type { InvocationResult } from '../lib/sorobantypes';
 import { exportReport } from '../lib/exportReport';
 import { formatAmount, stringifyResult } from '../lib/bigIntFormat';
 
 import { buildShareUrl, isValidSimulationId } from '../lib/shareLinks';
+import { compareSimulationResults } from '../lib/resultDiff';
 
 import { CallGraphVisualizer } from './CallGraphVisualizer';
 import { CallGraphVisualizerSkeleton } from './CallGraphVisualizerSkeleton';
 import { CopyButton } from './CopyButton';
+import { JsonTreeViewer } from './JsonTreeViewer';
 import { NetworkComparisonView } from './NetworkComparisonView';
 
 interface ResultViewerProps {
   result: InvocationResult | null;
   contractId?: string;
+  /** Optional previous simulation results available as comparison baselines. */
+  baselineResults?: InvocationResult[];
 }
 
-export function ResultViewer({ result, contractId }: ResultViewerProps) {
+export function ResultViewer({ result, contractId, baselineResults = [] }: ResultViewerProps) {
   const [exportFormat, setExportFormat] = useState<'pdf' | 'csv' | 'both'>('pdf');
   const [exporting, setExporting] = useState(false);
   const [compareNetworks, setCompareNetworks] = useState(false);
+  const [compareMode, setCompareMode] = useState(false);
+  const [selectedBaselineId, setSelectedBaselineId] = useState<string>('');
+  const [customBaselineInput, setCustomBaselineInput] = useState<string>('');
+  const [diffFormat, setDiffFormat] = useState<'auto' | 'json' | 'xdr'>('auto');
+
+  const candidateBaselines = useMemo(
+    () => baselineResults.filter((r) => !result || r.id !== result.id),
+    [baselineResults, result],
+  );
+
+  const selectedBaseline = useMemo(
+    () => candidateBaselines.find((r) => r.id === selectedBaselineId) ?? null,
+    [candidateBaselines, selectedBaselineId],
+  );
+
+  const comparison = useMemo(() => {
+    if (!compareMode || !result) return null;
+    const currentPayload = result.result ?? result.error ?? null;
+    const baselinePayload = selectedBaseline
+      ? (selectedBaseline.result ?? selectedBaseline.error ?? null)
+      : customBaselineInput.trim()
+        ? customBaselineInput
+        : null;
+    if (baselinePayload === null) return null;
+    return compareSimulationResults(baselinePayload, currentPayload, { mode: diffFormat });
+  }, [compareMode, result, selectedBaseline, customBaselineInput, diffFormat]);
 
   // Share links need a server-persisted simulation id (#1286).
   const shareUrl =
@@ -151,6 +181,24 @@ export function ResultViewer({ result, contractId }: ResultViewerProps) {
               <option value="both">Both (PDF & CSV)</option>
             </select>
           </div>
+
+          <button
+            type="button"
+            onClick={() => setCompareMode((on) => !on)}
+            aria-pressed={compareMode}
+            title="Compare this result against a baseline JSON or XDR payload"
+            style={{
+              padding: '6px 12px',
+              backgroundColor: compareMode ? 'rgba(0, 217, 255, 0.12)' : '#1f2937',
+              color: compareMode ? '#00d9ff' : '#f3f4f6',
+              borderRadius: '6px',
+              border: `1px solid ${compareMode ? '#00d9ff' : '#374151'}`,
+              fontSize: '12px',
+              cursor: 'pointer',
+            }}
+          >
+            {compareMode ? 'Hide Diff' : 'Compare Results'}
+          </button>
 
           {canCompare && (
             <button
@@ -295,6 +343,122 @@ export function ResultViewer({ result, contractId }: ResultViewerProps) {
             {stringifyResult(result.result)}
           </div>
         )
+      )}
+
+      {compareMode && (
+        <div className="mb-4 rounded-md border border-[#30363d] bg-[#161b22] p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="text-xs font-semibold uppercase tracking-wide text-[#c9d1d9]">
+              Result Diff Viewer (XDR / JSON)
+            </h4>
+            <div className="flex flex-wrap items-center gap-2">
+              {candidateBaselines.length > 0 && (
+                <select
+                  aria-label="Select baseline result"
+                  value={selectedBaselineId}
+                  onChange={(e) => setSelectedBaselineId(e.target.value)}
+                  className="rounded border border-[#30363d] bg-[#0d1117] px-2 py-1 text-xs text-[#c9d1d9]"
+                >
+                  <option value="">Custom baseline input...</option>
+                  {candidateBaselines.map((run) => (
+                    <option key={run.id} value={run.id}>
+                      {run.functionName} ({new Date(run.timestamp).toLocaleTimeString()})
+                    </option>
+                  ))}
+                </select>
+              )}
+              <select
+                aria-label="Diff format"
+                value={diffFormat}
+                onChange={(e) => setDiffFormat(e.target.value as 'auto' | 'json' | 'xdr')}
+                className="rounded border border-[#30363d] bg-[#0d1117] px-2 py-1 text-xs text-[#c9d1d9]"
+              >
+                <option value="auto">Auto-detect</option>
+                <option value="json">JSON Structural</option>
+                <option value="xdr">XDR / Hex Text</option>
+              </select>
+            </div>
+          </div>
+
+          {!selectedBaseline && (
+            <textarea
+              value={customBaselineInput}
+              onChange={(e) => setCustomBaselineInput(e.target.value)}
+              placeholder="Paste baseline JSON or XDR/hex string to compare against the current result..."
+              aria-label="Baseline result payload"
+              rows={3}
+              className="w-full rounded border border-[#30363d] bg-[#0d1117] p-2 font-mono text-xs text-[#c9d1d9] placeholder:text-[#6e7681] focus:outline-none focus:ring-1 focus:ring-cyan-500/50"
+            />
+          )}
+
+          {comparison ? (
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+                <span className="rounded border border-emerald-700 bg-emerald-950/60 px-2 py-0.5 text-emerald-300">
+                  +{comparison.summary.added} added
+                </span>
+                <span className="rounded border border-red-700 bg-red-950/60 px-2 py-0.5 text-red-300">
+                  -{comparison.summary.removed} removed
+                </span>
+                <span className="rounded border border-amber-700 bg-amber-950/60 px-2 py-0.5 text-amber-300">
+                  ~{comparison.summary.changed} changed
+                </span>
+                <span className="text-[#8b949e]">
+                  ({comparison.format.toUpperCase()} diff)
+                </span>
+              </div>
+
+              {comparison.format === 'json' ? (
+                <JsonTreeViewer
+                  entries={comparison.entries}
+                  truncated={comparison.truncated}
+                />
+              ) : (
+                <div className="max-h-80 overflow-auto rounded-md border border-[#30363d] bg-[#0d1117] font-mono text-xs divide-y divide-[#21262d]">
+                  {comparison.lines.map((line) => (
+                    <div
+                      key={line.index}
+                      className={`px-3 py-1.5 break-all ${
+                        line.kind === 'added'
+                          ? 'bg-emerald-950/40 text-emerald-200 border-l-2 border-emerald-400'
+                          : line.kind === 'removed'
+                            ? 'bg-red-950/40 text-red-200 border-l-2 border-red-400'
+                            : line.kind === 'changed'
+                              ? 'bg-amber-950/40 text-amber-200 border-l-2 border-amber-400'
+                              : 'text-[#8b949e]'
+                      }`}
+                    >
+                      <span className="mr-2 inline-block w-8 select-none text-[#6e7681]">
+                        #{line.index + 1}
+                      </span>
+                      {line.kind === 'changed' ? (
+                        <div className="inline-flex flex-col">
+                          <span className="text-red-300">- {line.before}</span>
+                          <span className="text-emerald-300">+ {line.after}</span>
+                        </div>
+                      ) : line.kind === 'removed' ? (
+                        <span>- {line.before}</span>
+                      ) : line.kind === 'added' ? (
+                        <span>+ {line.after}</span>
+                      ) : (
+                        <span>= {line.after}</span>
+                      )}
+                    </div>
+                  ))}
+                  {comparison.truncated && (
+                    <div className="px-3 py-2 text-[11px] text-[#8b949e]">
+                      Large XDR/hex payload truncated to keep UI responsive.
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          ) : (
+            <p className="text-xs text-[#8b949e]">
+              Select a baseline run or paste a baseline JSON/XDR payload above to view the diff.
+            </p>
+          )}
+        </div>
       )}
 
       {canCompare && compareNetworks && contractId && (
