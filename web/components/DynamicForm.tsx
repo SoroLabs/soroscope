@@ -8,6 +8,7 @@ import { Loader2 } from 'lucide-react';
 import { validateField } from '../lib/validationSchemas';
 
 import { simulationQueueManager, type RequestQueueStatus } from '../lib/requestQueue';
+import { reconcilePresetInputs } from '../lib/functionPresets';
 
 interface DynamicFormProps {
   func: ContractFunction;
@@ -15,6 +16,10 @@ interface DynamicFormProps {
   onInputChange?: (inputs: SimulationInputs) => void;
   liveSimulate?: boolean;
   loading?: boolean;
+  /** Optional preset values to prefill the form (reconciled against func.inputs). */
+  presetValues?: SimulationInputs | null;
+  /** Changing this key re-applies presetValues even if the object reference is reused. */
+  presetKey?: string | number;
 }
 
 // Soroban spec XDR parameter types that carry structured / complex values.
@@ -83,9 +88,15 @@ export function formatStroops(value: string, decimals = 7): string {
   const fraction = decimals > 0 ? `.${digits.slice(digits.length - decimals)}` : '';
   return `${negative ? '-' : ''}${whole}${fraction}`;
 }
-=======
-
-export function DynamicForm({ func, onSubmit, onInputChange, liveSimulate = false, loading }: DynamicFormProps) {
+export function DynamicForm({
+  func,
+  onSubmit,
+  onInputChange,
+  liveSimulate = false,
+  loading,
+  presetValues,
+  presetKey,
+}: DynamicFormProps) {
   const [formData, setFormData] = useState<SimulationInputs>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [jsonMode, setJsonMode] = useState<Record<string, boolean>>({});
@@ -99,10 +110,16 @@ export function DynamicForm({ func, onSubmit, onInputChange, liveSimulate = fals
   // the previous one must not carry over (or be submitted with the new one).
   const selectedFunction = func.name;
   useEffect(() => {
-    setFormData({});
+    if (presetValues) {
+      const { values } = reconcilePresetInputs(presetValues, func.inputs);
+      setFormData(values);
+      onInputChange?.(values);
+    } else {
+      setFormData({});
+    }
     setErrors({});
     setJsonMode({});
-  }, [selectedFunction]);
+  }, [selectedFunction, presetValues, presetKey]);
 
   const handleChange = (name: string, value: string | number | boolean) => {
     // Numeric inputs are kept as raw strings so BigInt-range values (u64/i64/
