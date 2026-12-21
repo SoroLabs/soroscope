@@ -647,3 +647,223 @@ mod tests {
         assert!(graph.diagnostics_truncated);
     }
 }
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+pub const MAX_TRACE_DEPTH: usize = 64;
+pub const MAX_TRACE_FRAMES: usize = 4096;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FrameStatus {
+    Ok,
+    Reverted,
+    Error,
+}
+
+impl Default for FrameStatus {
+    fn default() -> Self {
+        Self::Error
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct FrameCosts {
+    #[serde(default)]
+    pub cpu_insns: u64,
+    #[serde(default)]
+    pub mem_bytes: u64,
+    #[serde(default)]
+    pub host_fn_calls: BTreeMap<String, u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CallFrame {
+    pub frame_id: String,
+    pub parent_id: Option<String>,
+    pub depth: usize,
+    pub contract_id: String,
+    pub function: String,
+    pub status: FrameStatus,
+    pub costs: FrameCosts,
+    pub error_message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ParsedCallTrace {
+    pub trace_version: String,
+    pub root_status: FrameStatus,
+    pub total_costs: FrameCosts,
+    pub frames: Vec<CallFrame>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub enum TraceParseError {
+    EmptyInput,
+    InvalidJson(String),
+    MissingRequiredField { frame_index: usize, field: &'static str },
+    DepthExceeded { max_depth: usize },
+    FrameLimitExceeded { max_frames: usize },
+}
+
+#[derive(Debug, Deserialize)]
+struct RawFrame {
+    id: Option<String>,
+    contract_id: Option<String>,
+    function: Option<String>,
+    status: Option<String>,
+    cpu_insns: Option<u64>,
+    mem_bytes: Option<u64>,
+    #[serde(default)]
+    host_imports: BTreeMap<String, u64>,
+    error: Option<String>,
+    #[serde(default)]
+    children: Vec<RawFrame>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawTraceEnvelope {
+    version: Option<String>,
+    root: Option<RawFrame>,
+    frames: Option<Vec<RawFrame>>,
+}
+
+fn parse_status(raw: Option<&str>, warnings: &mut Vec<String>, frame_id: &str) -> FrameStatus {
+    match raw.map(|s| s.trim().to_ascii_lowercase()) {
+        None => {
+            warnings.push(format!("frame {frame_id} missing status; defaulting to error"));
+            FrameStatus::Error
+        }
+        Some(s) if s == "ok" || s == "success" => FrameStatus::Ok,
+        Some(s) if s == "reverted" || s == "revert" => FrameStatus::Reverted,
+        Some(s) if s == "error" || s == "failed" => FrameStatus::Error,
+        Some(other) => {
+            warnings.push(format!("frame {frame_id} unknown status '{other}'; defaulting to error"));
+            FrameStatus::Error
+        }
+    }
+}
+
+pub fn parse_call_trace(payload: &str) -> Result<ParsedCallTrace, TraceParseError> {
+    if payload.trim().is_empty() {
+        return Err(TraceParseError::EmptyInput);
+    }
+
+    let envelope: RawTraceEnvelope =
+        serde_json::from_str(payload).map_err(|e| TraceParseError::InvalidJson(e.to_string()))?;
+
+    let mut frames = Vec::new();
+    let mut warnings = Vec::new();
+    let mut total_costs = FrameCosts::default();
+
+    let seeds: Vec<RawFrame> = if let Some(root) = envelope.root {
+        vec![root]
+    } else if let Some(list) = envelope.frames {
+        list
+    } else {
+        return Err(TraceParseError::MissingRequiredField {
+            frame_index: 0,
+            field: "root_or_frames",
+        });
+    };
+
+    for raw in seeds {
+        flatten_frame(
+            raw,
+            None,
+            0,
+            &mut frames,
+            &mut warnings,
+            &mut total_costs,
+        )?;
+    }
+
+    let root_status = frames
+        .first()
+        .map(|f| f.status.clone())
+        .unwrap_or(FrameStatus::Error);
+
+    Ok(ParsedCallTrace {
+        trace_version: envelope.version.unwrap_or_else(|| "1.0".to_string()),
+        root_status,
+        total_costs,
+        frames,
+        warnings,
+    })
+}
+
+fn flatten_frame(
+    raw: RawFrame,
+    parent_id: Option<String>,
+    depth: usize,
+    out: &mut Vec<CallFrame>,
+    warnings: &mut Vec<String>,
+    totals: &mut FrameCosts,
+) -> Result<(), TraceParseError> {
+    if depth > MAX_TRACE_DEPTH {
+        return Err(TraceParseError::DepthExceeded {
+            max_depth: MAX_TRACE_DEPTH,
+        });
+    }
+    if out.len() >= MAX_TRACE_FRAMES {
+        return Err(TraceParseError::FrameLimitExceeded {
+            max_frames: MAX_TRACE_FRAMES,
+        });
+    }
+
+    let frame_index = out.len();
+    let contract_id = raw
+        .contract_id
+        .filter(|s| !s.trim().is_empty())
+        .ok_or(TraceParseError::MissingRequiredField {
+            frame_index,
+            field: "contract_id",
+        })?;
+    let function = raw
+        .function
+        .filter(|s| !s.trim().is_empty())
+        .ok_or(TraceParseError::MissingRequiredField {
+            frame_index,
+            field: "function",
+        })?;
+
+    let frame_id = raw.id.unwrap_or_else(|| format!("frame_{frame_index}"));
+    let status = parse_status(raw.status.as_deref(), warnings, &frame_id);
+
+    let cpu_insns = raw.cpu_insns.unwrap_or_else(|| {
+        warnings.push(format!("frame {frame_id} missing cpu_insns; defaulting to 0"));
+        0
+    });
+    let mem_bytes = raw.mem_bytes.unwrap_or(0);
+
+    totals.cpu_insns = totals.cpu_insns.saturating_add(cpu_insns);
+    totals.mem_bytes = totals.mem_bytes.saturating_add(mem_bytes);
+    for (imp, count) in &raw.host_imports {
+        let entry = totals.host_fn_calls.entry(imp.clone()).or_insert(0);
+        *entry = entry.saturating_add(*count);
+    }
+
+    let frame = CallFrame {
+        frame_id: frame_id.clone(),
+        parent_id,
+        depth,
+        contract_id,
+        function,
+        status,
+        costs: FrameCosts {
+            cpu_insns,
+            mem_bytes,
+            host_fn_calls: raw.host_imports,
+        },
+        error_message: raw.error,
+    };
+    out.push(frame);
+
+    for child in raw.children {
+        flatten_frame(child, Some(frame_id.clone()), depth + 1, out, warnings, totals)?;
+    }
+
+    Ok(())
+}
