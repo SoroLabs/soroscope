@@ -42,3 +42,14 @@ jobs:
           NEXT_PUBLIC_API_BASE_URL: ${{ vars.NEXT_PUBLIC_API_BASE_URL || '/api/v1' }}
           NEXT_PUBLIC_SOROBAN_NETWORK: ${{ vars.NEXT_PUBLIC_SOROBAN_NETWORK || 'testnet' }}
         run: npm run build
+
+
+        - name: Reject committed TypeScript build info artifacts
+        shell: bash
+        run: |
+          tracked=$(git ls-files '*.tsbuildinfo')
+          if [ -n "$tracked" ]; then
+            echo "::error::Committed TypeScript build info artifacts found:" >&2
+            echo "$tracked" >&2
+            exit 1
+          fi
