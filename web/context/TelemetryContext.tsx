@@ -40,7 +40,7 @@ const TelemetryContext = createContext<TelemetryContextValue>({
 
 // ─── Provider ─────────────────────────────────────────────────────────────────
 
-export function TelemetryProvider({ children }: { children: React.ReactNode }): JSX.Element {
+export function TelemetryProvider({ children }: { children: React.ReactNode }): React.ReactElement {
   // Read the initial state after mount so SSR renders are consistent (both
   // always start as disabled — localStorage is not available on the server).
   const [telemetryEnabled, setTelemetryEnabled_] = useState<boolean>(false);

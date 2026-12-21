@@ -38,7 +38,7 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-function base64ToBytes(base64: string): Uint8Array {
+function base64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
   const binary = atob(base64);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) {
@@ -70,7 +70,7 @@ async function getEncryptionKey(): Promise<CryptoKey> {
 async function encryptValue(plaintext: string): Promise<EncryptedEnvelope> {
   const key = await getEncryptionKey();
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const encoded = new TextEncoder().encode(plaintext);
+  const encoded = new TextEncoder().encode(plaintext) as Uint8Array<ArrayBuffer>;
   const cipher = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, encoded);
   return {
     __enc: true,

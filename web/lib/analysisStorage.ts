@@ -47,7 +47,7 @@ export function sanitizeRestoredResult(parsed: unknown): InvocationResult | null
         : result.callGraphMermaid,
     inputs:
       result.inputs && typeof result.inputs === 'object'
-        ? sanitizeRestoredInputs(result.inputs)
+        ? sanitizeRestoredInputs(result.inputs as Record<string, unknown>)
         : result.inputs,
   } as InvocationResult;
 }
