@@ -1,7 +1,7 @@
 import Head from "next/head";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/router";
-import React, { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Code, FileCode, ChevronDown, ChevronRight } from "lucide-react";
 
 import { HeaderNav, type NavTab } from "../components/HeaderNav";
@@ -306,6 +306,39 @@ export default function Home() {
       form?.scrollIntoView({ behavior: "smooth", block: "center" });
       form?.querySelector<HTMLElement>("input, select, textarea, button[type='submit']")?.focus();
     }
+  }, []);
+
+  // Command palette actions that act on this page's state (#1587). A ref keeps
+  // the listener stable while always calling the latest handleSimulate.
+  const lastRunRef = useRef<{ inputs: Record<string, string>; hasRun: boolean }>({ inputs: {}, hasRun: false });
+  lastRunRef.current = { inputs: lastInputs, hasRun: Boolean(currentResult) || history.length > 0 };
+  const handleSimulateRef = useRef(handleSimulate);
+  handleSimulateRef.current = handleSimulate;
+
+  useEffect(() => {
+    const handlePaletteAction = (event: Event) => {
+      const action = (event as CustomEvent).detail?.action as string | undefined;
+      if (action === "upload-wasm") {
+        navigateToTab("explorer");
+        document.getElementById("wasm-file-input")?.click();
+      } else if (action === "run-last-simulation") {
+        if (!lastRunRef.current.hasRun) {
+          setToastNotifications((current) =>
+            enqueueToast(current, {
+              id: `${Date.now()}-${Math.random()}`,
+              message: "Run a simulation first, then it can be repeated from the command palette.",
+              type: "info",
+            }),
+          );
+          return;
+        }
+        navigateToTab("explorer");
+        void handleSimulateRef.current(lastRunRef.current.inputs);
+      }
+    };
+    window.addEventListener(SEARCH_COMMAND_EVENT, handlePaletteAction);
+    return () => window.removeEventListener(SEARCH_COMMAND_EVENT, handlePaletteAction);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleClearAnalysis = useCallback(() => {
