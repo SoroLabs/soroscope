@@ -41,6 +41,8 @@ import { createUserFriendlyMessage, extractErrorDetails, formatError } from "../
 import { normalizeGasGolfingSuggestions, type GasGolfingSuggestion } from "../lib/gasGolfingSort";
 import { ResourceHeatmapSkeleton } from "../components/ResourceHeatmapSkeleton";
 import { GasUsageChartSkeleton } from "../components/GasUsageChartSkeleton";
+import { PanelEmptyState, PanelErrorState, PanelSkeleton } from "../components/ui/PanelStates";
+import { PANEL_EMPTY_STATES, PANEL_MIN_HEIGHTS } from "../lib/panelState";
 import {
   MOCK_CONTRACT_FUNCTIONS,
   generateMockResult,
@@ -294,6 +296,18 @@ export default function Home() {
     }
   };
 
+  // Actions offered by empty panels (#1586).
+  const handlePanelAction = useCallback((actionId: string) => {
+    if (typeof document === "undefined") return;
+    if (actionId === "upload-wasm") {
+      document.getElementById("wasm-file-input")?.click();
+    } else if (actionId === "run-simulation") {
+      const form = document.getElementById("contract-interaction");
+      form?.scrollIntoView({ behavior: "smooth", block: "center" });
+      form?.querySelector<HTMLElement>("input, select, textarea, button[type='submit']")?.focus();
+    }
+  }, []);
+
   const handleClearAnalysis = useCallback(() => {
     setCurrentResult(null);
     setWasmData(null);
@@ -466,14 +480,23 @@ export default function Home() {
           )}
           {/* Gas Golfing Suggestions Table */}
           {gasGolfingLoading ? (
-            <div className="mb-6 rounded-lg border border-slate-800 bg-slate-900 p-4 text-sm text-slate-300">
-              Analyzing WASM for Gas Golfing suggestions…
+            <div className="mb-6">
+              <PanelSkeleton
+                label="Analyzing WASM for Gas Golfing suggestions"
+                minHeight={PANEL_MIN_HEIGHTS.gasGolfing}
+                lines={3}
+              />
             </div>
           ) : gasGolfingError ? (
-            <div className="mb-6 rounded-lg border border-amber-800 bg-amber-950/40 p-4 text-sm text-amber-200">
-              {gasGolfingError}
+            <div className="mb-6">
+              <PanelErrorState
+                title="Gas golfing analysis failed"
+                message={gasGolfingError}
+                minHeight={PANEL_MIN_HEIGHTS.gasGolfing}
+                onRetry={wasmFile ? () => void handleWasmReady(wasmFile) : undefined}
+              />
             </div>
-          ) : gasGolfingSuggestions.length > 0 ? (
+          ) : gasGolfingSuggestions.length > 0 || wasmFile ? (
             <div className="mb-6">
               <GasGolfingSuggestionsTable suggestions={gasGolfingSuggestions} />
             </div>
@@ -524,15 +547,20 @@ export default function Home() {
                   </div>
                 )}
               </div>
-              <ContractInteraction
-                selectedFunction={selectedFunction}
-                loading={loading}
-                onSubmit={handleSimulate}
-              />
+              <div id="contract-interaction">
+                <ContractInteraction
+                  selectedFunction={selectedFunction}
+                  loading={loading}
+                  onSubmit={handleSimulate}
+                />
+              </div>
             </div>
 
             {/* Right Column - Results / Schema / Transactions / History / Analytics */}
-            <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5">
+            <div
+              className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5"
+              style={{ minHeight: PANEL_MIN_HEIGHTS.explorer }}
+            >
               {tab === "explorer" ? (
                 loading ? (
                   <>
@@ -603,9 +631,11 @@ export default function Home() {
                     </button>
                   </>
                 ) : (
-                  <p className="text-slate-400 text-center py-8">
-                    Run an analysis to see results
-                  </p>
+                  <PanelEmptyState
+                    {...PANEL_EMPTY_STATES.explorer}
+                    minHeight={PANEL_MIN_HEIGHTS.explorer - 40}
+                    onAction={handlePanelAction}
+                  />
                 )
               ) : tab === "schema" ? (
                 <SchemaVisualizer report={analysisReport} />
