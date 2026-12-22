@@ -42,6 +42,7 @@ import { normalizeGasGolfingSuggestions, type GasGolfingSuggestion } from "../li
 import { ResourceHeatmapSkeleton } from "../components/ResourceHeatmapSkeleton";
 import { GasUsageChartSkeleton } from "../components/GasUsageChartSkeleton";
 import { PanelEmptyState, PanelErrorState, PanelSkeleton } from "../components/ui/PanelStates";
+import { ExportReportMenu } from "../components/ExportReportMenu";
 import { PANEL_EMPTY_STATES, PANEL_MIN_HEIGHTS } from "../lib/panelState";
 import {
   MOCK_CONTRACT_FUNCTIONS,
@@ -654,6 +655,15 @@ export default function Home() {
                         />
                       </div>
                     )}
+                    {/* JSON / Markdown / SARIF export (#1583). */}
+                    <ExportReportMenu
+                      result={currentResult}
+                      metadata={{
+                        contractId: wasmData ? undefined : contractId,
+                        network: network.id,
+                      }}
+                      findings={gasGolfingSuggestions as unknown as Array<Record<string, unknown>>}
+                    />
                     <button
                       type="button"
                       onClick={handleClearAnalysis}
