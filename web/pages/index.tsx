@@ -19,6 +19,7 @@ import { ResourceHeatmap } from "../components/ResourceHeatmap";
 import ResultViewerSkeleton from "../components/ResultViewerSkeleton";
 import { FeeEstimationPreview } from "../components/FeeEstimationPreview";
 import { SyntaxHighlighter } from "../components/SyntaxHighlighter";
+import { WasmDisassemblyViewer } from "../components/WasmDisassemblyViewer";
 import { BatchImportPanel } from "../components/BatchImportPanel";
 import { UploadZone } from "../components/upload-zone";
 import { CopyButton } from "../components/CopyButton";
@@ -52,7 +53,7 @@ import {
   type TransactionStatus,
 } from "../lib/sorobantypes";
 import { DEFAULT_TRANSACTION_FILTER, type TransactionFilter } from "../lib/transactionFilters";
-import { decodePermalinkState, encodePermalinkState } from "../lib/permalinkState";
+import { buildPermalinkUrl, decodePermalinkState } from "../lib/permalinkState";
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
   let binary = "";
@@ -81,7 +82,7 @@ const VALID_TABS: NavTab[] = ["explorer", "schema", "disassembly", "history", "t
 
 export default function Home() {
   const router = useRouter();
-  const { network } = useNetwork();
+  const { network, setNetworkId } = useNetwork();
   const [tab, setTab] = useState<NavTab>("explorer");
   const [contractId, setContractId] = useState(network.defaultContractId);
   const [selectedFunction, setSelectedFunction] = useState<ContractFunction>(
