@@ -16,6 +16,7 @@ import { ContractInteraction } from "../components/ContractInteraction";
 import { GasGolfingSuggestionsTable } from "../components/GasGolfingSuggestionsTable";
 import { GasUsageChart } from "../components/GasUsageChart";
 import { ResourceHeatmap } from "../components/ResourceHeatmap";
+import { CallSelectionProvider } from "../context/CallSelectionContext";
 import { ResultViewerSkeleton } from "../components/ResultViewerSkeleton";
 import { FeeEstimationPreview } from "../components/FeeEstimationPreview";
 import { SyntaxHighlighter } from "../components/SyntaxHighlighter";
@@ -251,6 +252,8 @@ export default function Home() {
         analysisReport: report,
         resourceCost: report,
         stateSnapshot: report.state_snapshot,
+        // Structured graph shared by the call graph and heatmap views (#1582).
+        callGraph: report.call_graph ?? undefined,
         callGraphMermaid: report.call_graph_mermaid ?? undefined,
         simulationId: report.simulation_id ?? undefined,
         timestamp: Date.now(),
@@ -383,7 +386,9 @@ export default function Home() {
   }, [tab, selectedFunction.name, contractId]);
 
   return (
-    <>
+    // Shares the selected call across the call graph and heatmap; mounted
+    // above the tabs so switching views keeps the selection (#1582).
+    <CallSelectionProvider graphKey={currentResult?.id ?? null}>
       <Head>
         <title>{pageTitle}</title>
         <meta name="description" content={seoDescription} />
@@ -557,6 +562,8 @@ export default function Home() {
                               cost_stroops: analysisReport.cost_stroops,
                               state_snapshot: currentResult.stateSnapshot,
                             }}
+                            callGraph={currentResult.callGraph}
+                            graphKey={currentResult.id}
                           />
                         </Suspense>
                       </div>
@@ -659,7 +666,7 @@ export default function Home() {
         toasts={toastNotifications}
         onClose={(id) => setToastNotifications((current) => dismissToast(current, id))}
       />
-    </>
+    </CallSelectionProvider>
   );
 }
 

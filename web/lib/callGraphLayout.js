@@ -72,10 +72,10 @@ function flattenGraph(graph) {
   const flat = [];
   const seen = new Set();
   // Depth-first, pushing children in reverse so siblings keep source order.
-  const stack = [{ node: root, depth: 0, parentId: null, index: 0 }];
+  const stack = [{ node: root, depth: 0, parentId: null, path: '0' }];
 
   while (stack.length > 0) {
-    const { node, depth, parentId } = stack.pop();
+    const { node, depth, parentId, path } = stack.pop();
     if (!node || typeof node !== 'object' || seen.has(node)) continue;
     seen.add(node);
 
@@ -84,6 +84,9 @@ function flattenGraph(graph) {
       id,
       depth,
       parentId,
+      // Structural path ("0", "0.1", ...) shared with the resource heatmap so
+      // both views can select the same call (#1582).
+      path,
       contractId: String(node.contract_id || ''),
       functionName: String(node.function || ''),
       // Optional enrichment; absent on graphs from older backends.
@@ -94,7 +97,7 @@ function flattenGraph(graph) {
 
     const children = Array.isArray(node.children) ? node.children : [];
     for (let i = children.length - 1; i >= 0; i -= 1) {
-      stack.push({ node: children[i], depth: depth + 1, parentId: id, index: i });
+      stack.push({ node: children[i], depth: depth + 1, parentId: id, path: `${path}.${i}` });
     }
   }
 
@@ -271,6 +274,7 @@ function buildFlowElements(graph) {
       args: entry.args,
       returnValue: entry.returnValue,
       depth: entry.depth,
+      path: entry.path,
       isRoot: entry.depth === 0,
     },
   }));

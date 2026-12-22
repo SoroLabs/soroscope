@@ -311,6 +311,7 @@ export function ResultViewer({ result, contractId }: ResultViewerProps) {
           <CallGraphVisualizer
             callGraph={result.callGraph}
             mermaidDefinition={result.callGraphMermaid}
+            graphKey={result.id}
           />
         </Suspense>
       )}
