@@ -40,7 +40,9 @@ jobs:
       - name: Build
         run: npm run build
         env:
-          NEXT_PUBLIC_API_URL: ${{ secrets.NEXT_PUBLIC_API_URL }}
+          # Required by web/next.config.js validation; set the repository secret
+          # to the deployed analyzer URL for real deployments (#1600).
+          NEXT_PUBLIC_API_URL: ${{ secrets.NEXT_PUBLIC_API_URL || 'http://localhost:8080' }}
           NEXT_TELEMETRY_DISABLED: 1
 
   # ── Preview deploy (PRs) ────────────────────────────────────────────────────
