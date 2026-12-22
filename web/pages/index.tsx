@@ -17,9 +17,10 @@ import { GasGolfingSuggestionsTable } from "../components/GasGolfingSuggestionsT
 import { GasUsageChart } from "../components/GasUsageChart";
 import { ResourceHeatmap } from "../components/ResourceHeatmap";
 import { CallSelectionProvider } from "../context/CallSelectionContext";
-import { ResultViewerSkeleton } from "../components/ResultViewerSkeleton";
+import ResultViewerSkeleton from "../components/ResultViewerSkeleton";
 import { FeeEstimationPreview } from "../components/FeeEstimationPreview";
 import { SyntaxHighlighter } from "../components/SyntaxHighlighter";
+import { WasmDisassemblyViewer } from "../components/WasmDisassemblyViewer";
 import { BatchImportPanel } from "../components/BatchImportPanel";
 import { UploadZone } from "../components/upload-zone";
 import { CopyButton } from "../components/CopyButton";
@@ -56,10 +57,11 @@ import {
   generateMockTransactions,
   type ContractFunction,
   type InvocationResult,
+  type ResourceReport,
   type TransactionStatus,
 } from "../lib/sorobantypes";
 import { DEFAULT_TRANSACTION_FILTER, type TransactionFilter } from "../lib/transactionFilters";
-import { decodePermalinkState, encodePermalinkState } from "../lib/permalinkState";
+import { buildPermalinkUrl, decodePermalinkState } from "../lib/permalinkState";
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
   let binary = "";
@@ -88,7 +90,7 @@ const VALID_TABS: NavTab[] = ["explorer", "schema", "disassembly", "history", "t
 
 export default function Home() {
   const router = useRouter();
-  const { network } = useNetwork();
+  const { network, setNetworkId } = useNetwork();
   const [tab, setTab] = useState<NavTab>("explorer");
   const [contractId, setContractId] = useState(network.defaultContractId);
   const [selectedFunction, setSelectedFunction] = useState<ContractFunction>(
@@ -172,10 +174,15 @@ export default function Home() {
 
   // Restore the latest analysis result on initial page load
   useEffect(() => {
-    const restored = loadLatestAnalysis();
-    if (restored) {
-      setCurrentResult(restored);
-    }
+    let cancelled = false;
+    void loadLatestAnalysis().then((restored) => {
+      if (!cancelled && restored) {
+        setCurrentResult(restored);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // Keep the active tab in sync with `?tab=` so the Cmd+K palette (and plain
@@ -348,7 +355,13 @@ export default function Home() {
       }
     } catch (error) {
       if (error instanceof ApiError) {
-        errorType = error.body?.error;
+        const body = error.body;
+        if (body && typeof body === "object" && "error" in body) {
+          const reported = (body as { error?: unknown }).error;
+          if (typeof reported === "string") {
+            errorType = reported;
+          }
+        }
       }
 
       const formatted = formatError(error);
@@ -611,7 +624,7 @@ export default function Home() {
               <ContractInteraction
                 selectedFunction={selectedFunction}
                 loading={loading}
-                onSubmit={handleSimulate}
+                onSubmit={(inputs) => handleSimulate(inputs)}
               />
             </div>
 
@@ -694,7 +707,7 @@ export default function Home() {
                   </p>
                 )
               ) : tab === "schema" ? (
-                <SchemaVisualizer report={analysisReport} />
+                <SchemaVisualizer report={analysisReport as ResourceReport} />
               ) : tab === "disassembly" ? (
                 <p className="py-8 text-center text-slate-400">Disassembly is shown above.</p>
               ) : tab === "transactions" ? (

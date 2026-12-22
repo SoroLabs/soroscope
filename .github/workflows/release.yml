@@ -67,7 +67,6 @@ jobs:
   # ---------------------------------------------------------------------------
   build-core-binaries:
     needs: validate-tag
-=======
     name: Build release binaries (${{ matrix.name }})
     runs-on: ${{ matrix.runner }}
     strategy:
