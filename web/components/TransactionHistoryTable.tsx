@@ -7,9 +7,8 @@ import type { TransactionRecord, TransactionStatus } from '../lib/sorobantypes';
 import { paginate } from '../lib/paginationUtils';
 import { DEFAULT_TRANSACTION_FILTER, filterTransactions, type TransactionFilter } from '../lib/transactionFilters';
 import { CopyButton } from './CopyButton';
-import { exportTransactionsToCsv } from '../lib/exportReport';
+import { exportTransactionsToCsv, type TransactionHistoryRow } from '../lib/exportReport';
 import { useInfiniteScroll } from '../hooks/useInfiniteScroll';
-import { exportReport } from '../lib/exportReport';
 
 const PER_PAGE = 10;
 const PAGE_SIZE_OPTIONS = [10, 25, 50] as const;
@@ -176,7 +175,7 @@ export function TransactionHistoryTable({
     const query = searchQuery.trim().toLowerCase();
     if (!query) return filteredTransactions;
     return filteredTransactions.filter((tx) => {
-      const address = (tx.contractAddress ?? '').toLowerCase();
+      const address = (tx.contractId ?? '').toLowerCase();
       const method = (tx.functionName ?? '').toLowerCase();
       return address.includes(query) || method.includes(query);
     });
@@ -190,7 +189,7 @@ export function TransactionHistoryTable({
         return (new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()) * dir;
       }
       if (sortKey === 'fee') {
-        return ((a.fee ?? 0) - (b.fee ?? 0)) * dir;
+        return (Number(a.fee ?? 0) - Number(b.fee ?? 0)) * dir;
       }
       return (STATUS_ORDER[a.status] - STATUS_ORDER[b.status]) * dir;
     });
@@ -248,26 +247,12 @@ export function TransactionHistoryTable({
 
   const exportToCSV = useCallback(() => {
     if (!sortedTransactions.length) return;
-    const columns = [
-      { key: 'hash', header: 'Hash' },
-      { key: 'ledger', header: 'Ledger' },
-      { key: 'functionName', header: 'Function' },
-      { key: 'cpu', header: 'CPU' },
-      { key: 'ram', header: 'RAM' },
-      { key: 'fee', header: 'Fee' },
-    ];
-    const date = new Date().toISOString().slice(0, 10);
-    exportReport({
-      filename: `soroscope-txns-${date}.csv`,
-      format: 'csv',
-      columns,
-      rows: sortedTransactions as unknown as Record<string, unknown>[],
-    });
+    exportTransactionsToCsv(sortedTransactions as unknown as TransactionHistoryRow[]);
   }, [sortedTransactions]);
 
   const exportFilteredToCSV = useCallback(() => {
     if (!sortedTransactions.length) return;
-    exportTransactionsToCsv(sortedTransactions);
+    exportTransactionsToCsv(sortedTransactions as unknown as TransactionHistoryRow[]);
   }, [sortedTransactions]);
 
   const exportToJSON = useCallback(() => {    const jsonContent = JSON.stringify(transactions, null, 2);
