@@ -22,7 +22,13 @@ import { useTheme } from "next-themes";
 import { ConnectButton } from "./ConnectButton";
 import { NetworkSwitcher } from "./NetworkSwitcher";
 
-export type NavTab = "explorer" | "history" | "transactions" | "schema" | "disassembly";
+export type NavTab =
+  | "explorer"
+  | "history"
+  | "transactions"
+  | "schema"
+  | "disassembly"
+  | "analytics";
 
 const NAV_TABS: { id: NavTab; label: string; Icon: typeof Layers }[] = [
   { id: "explorer", label: "Result", Icon: Layers },
