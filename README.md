@@ -148,6 +148,21 @@ cargo build --target wasm32-unknown-unknown --release
 
 The resulting `.wasm` files will be located in `target/wasm32-unknown-unknown/release/`. You can upload these to the Web Dashboard for profiling.
 
+### CI / local wasm32 contract build check
+
+CI includes a `contracts-wasm32` job that compiles representative Soroban contracts for the release target (`wasm32-unknown-unknown`) to catch regressions early.
+
+Run the same check locally:
+
+```bash
+rustup target add wasm32-unknown-unknown
+make contracts-wasm32
+# or directly:
+for c in hello_soroban liquidity_pool emergency_guard cross-chain-payload twap_oracle; do \
+  cargo build -p $c --target wasm32-unknown-unknown --release --locked || exit 1; \
+done
+```
+
 ---
 
 

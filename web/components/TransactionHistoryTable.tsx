@@ -33,6 +33,7 @@ import {
 } from '../lib/historyStorage';
 import { CopyButton } from './CopyButton';
 import { exportTransactionsToCsv, exportReport } from '../lib/exportReport';
+import { exportTransactionsToCsv, type TransactionHistoryRow } from '../lib/exportReport';
 import { useInfiniteScroll } from '../hooks/useInfiniteScroll';
 
 const PER_PAGE = 10;
@@ -277,6 +278,16 @@ export function TransactionHistoryTable({
     () => filterTransactions(transactions, activeFilter),
     [transactions, activeFilter],
   );
+  // Real-time text search across contract address and method name.
+  const searchedTransactions = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    if (!query) return filteredTransactions;
+    return filteredTransactions.filter((tx) => {
+      const address = (tx.contractId ?? '').toLowerCase();
+      const method = (tx.functionName ?? '').toLowerCase();
+      return address.includes(query) || method.includes(query);
+    });
+  }, [filteredTransactions, searchQuery]);
 
   const sortedTransactions = useMemo(() => {
     if (!sortKey) return filteredTransactions;
@@ -342,26 +353,12 @@ export function TransactionHistoryTable({
 
   const exportToCSV = useCallback(() => {
     if (!sortedTransactions.length) return;
-    const columns = [
-      { key: 'hash', header: 'Hash' },
-      { key: 'ledger', header: 'Ledger' },
-      { key: 'functionName', header: 'Function' },
-      { key: 'cpu', header: 'CPU' },
-      { key: 'ram', header: 'RAM' },
-      { key: 'fee', header: 'Fee' },
-    ];
-    const date = new Date().toISOString().slice(0, 10);
-    exportReport({
-      filename: `soroscope-txns-${date}.csv`,
-      format: 'csv',
-      columns,
-      rows: sortedTransactions as unknown as Record<string, unknown>[],
-    });
+    exportTransactionsToCsv(sortedTransactions as unknown as TransactionHistoryRow[]);
   }, [sortedTransactions]);
 
   const exportFilteredToCSV = useCallback(() => {
     if (!sortedTransactions.length) return;
-    exportTransactionsToCsv(sortedTransactions);
+    exportTransactionsToCsv(sortedTransactions as unknown as TransactionHistoryRow[]);
   }, [sortedTransactions]);
 
   const exportToJSON = useCallback(() => {

@@ -97,6 +97,8 @@ export function DynamicForm({
   presetValues,
   presetKey,
 }: DynamicFormProps) {
+
+export function DynamicForm({ func, onSubmit, onInputChange, liveSimulate = false, loading }: DynamicFormProps) {
   const [formData, setFormData] = useState<SimulationInputs>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [jsonMode, setJsonMode] = useState<Record<string, boolean>>({});
