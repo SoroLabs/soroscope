@@ -53,3 +53,33 @@ This guide covers setting up your environment and the development standards we f
 - Use **Soroban SDK v22.0.0** or higher.
 - Avoid deprecated methods like `register_contract` (use `register` instead).
 
+#### Contract Tests & WASM Builds
+All 38 crates under `contracts/` are members of the root Cargo workspace, so
+`cargo test` at the repo root covers them together with `core`. To run and
+build contracts individually:
+
+```bash
+# Test every contract, then build WASM for those with a cdylib target
+bash scripts/test-contracts.sh --wasm
+
+# One contract (directory name under contracts/)
+bash scripts/test-contracts.sh --wasm liquidity_pool
+
+# Equivalent raw cargo commands (package name from contracts/*/Cargo.toml)
+cargo test --locked -p liquidity_pool
+cargo build --locked -p liquidity_pool --target wasm32-unknown-unknown --release
+
+# Inventory: contract directory, package name, WASM-capable
+bash scripts/test-contracts.sh --list
+```
+
+CI runs `scripts/test-contracts.sh --wasm` in the `contracts` job of
+`.github/workflows/ci.yml`.
+
+No contract crate is excluded from the workspace, and every crate has in-crate
+tests (`src/test.rs` or inline `#[cfg(test)]`). 32 crates declare
+`crate-type = ["cdylib", "rlib"]` and are built to `wasm32-unknown-unknown` by
+`--wasm`; 6 are library-only crates with no WASM artefact: `auction_factory`,
+`batch_transfer`, `emergency_guard`, `error_codes`, `payout_velocity` and
+`proxy`.
+
