@@ -1,3 +1,4 @@
+import { recordDebugEvent } from '../lib/debugEvents';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { isAuthFailure, shouldReconnect } from '../lib/websocketClose';
 import { emitToast } from '../lib/toastEvents';
@@ -182,12 +183,16 @@ export function useWebSocket<T = unknown>({
       }
 
       setStatus('connecting');
+      // WebSocket lifecycle feeds the opt-in debug panel (#1585); message
+      // payloads are never captured.
+      recordDebugEvent({ type: 'ws', status: 'connecting', url: wsUrl });
 
       let ws: WebSocket;
       try {
         ws = new WebSocket(wsUrl, protocols);
-      } catch {
+      } catch (error) {
         setStatus('error');
+        recordDebugEvent({ type: 'ws', status: 'error', url: wsUrl, message: error instanceof Error ? error.message : String(error) });
         return;
       }
 
@@ -195,6 +200,7 @@ export function useWebSocket<T = unknown>({
 
       ws.onopen = (event: Event) => {
         setStatus('open');
+        recordDebugEvent({ type: 'ws', status: 'open', url: wsUrl });
         reconnectAttempts.current = 0;
         onOpenRef.current?.(event);
       };
@@ -213,11 +219,13 @@ export function useWebSocket<T = unknown>({
 
       ws.onerror = (event: Event) => {
         setStatus('error');
+        recordDebugEvent({ type: 'ws', status: 'error', url: wsUrl });
         onErrorRef.current?.(event);
       };
 
       ws.onclose = (event: CloseEvent) => {
         setStatus('closed');
+        recordDebugEvent({ type: 'ws', status: 'closed', url: wsUrl, code: event.code, reason: event.reason || undefined });
         socketRef.current = null;
         onCloseRef.current?.(event);
 
