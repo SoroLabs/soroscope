@@ -165,6 +165,14 @@ fn default_shutdown_grace_period_secs() -> u64 {
     30
 }
 
+fn default_rate_limit_rps() -> u32 {
+    10
+}
+
+fn default_rate_limit_burst() -> u32 {
+    20
+}
+
 // ---------------------------------------------------------------------------
 // AppConfig struct
 // ---------------------------------------------------------------------------
@@ -375,6 +383,24 @@ pub struct AppConfig {
     #[serde(default = "default_shutdown_grace_period_secs")]
     pub shutdown_grace_period_secs: u64,
 
+    // --- Rate limiting ---
+
+    /// Sustained requests per second allowed per client. `0` disables limiting.
+    /// Env: `RATE_LIMIT_RPS` · Default: `10`
+    #[serde(default = "default_rate_limit_rps")]
+    pub rate_limit_rps: u32,
+
+    /// Requests a client may burst above the sustained rate.
+    /// Env: `RATE_LIMIT_BURST` · Default: `20`
+    #[serde(default = "default_rate_limit_burst")]
+    pub rate_limit_burst: u32,
+
+    /// Reverse proxies in front of the server that append to
+    /// `X-Forwarded-For`. `0` ignores the header.
+    /// Env: `RATE_LIMIT_TRUSTED_PROXIES` · Default: `0`
+    #[serde(default)]
+    pub rate_limit_trusted_proxies: usize,
+
     // --- Deployment environment ---
 
     /// Deployment environment tag used for production validation.
@@ -559,6 +585,9 @@ pub fn load_config() -> Result<AppConfig, ConfigLoadError> {
             "shutdown_grace_period_secs",
             default_shutdown_grace_period_secs(),
         )?
+        .set_default("rate_limit_rps", default_rate_limit_rps())?
+        .set_default("rate_limit_burst", default_rate_limit_burst())?
+        .set_default("rate_limit_trusted_proxies", 0)?
         .set_default("cors_allowed_origins", "")?
         .set_default("allowed_origins", "")?
         .set_default("inbound_webhook_secret", "")?
@@ -743,6 +772,9 @@ mod tests {
             max_ledger_age: 100,
             event_bus_capacity: 256,
             shutdown_grace_period_secs: 30,
+            rate_limit_rps: 10,
+            rate_limit_burst: 20,
+            rate_limit_trusted_proxies: 0,
         };
 
         assert!(cfg.validate_production().is_ok());
@@ -784,6 +816,9 @@ mod tests {
             max_ledger_age: 100,
             event_bus_capacity: 256,
             shutdown_grace_period_secs: 30,
+            rate_limit_rps: 10,
+            rate_limit_burst: 20,
+            rate_limit_trusted_proxies: 0,
         };
 
         let result = cfg.validate_production();
@@ -838,6 +873,9 @@ mod tests {
             max_ledger_age: 100,
             event_bus_capacity: 256,
             shutdown_grace_period_secs: 30,
+            rate_limit_rps: 10,
+            rate_limit_burst: 20,
+            rate_limit_trusted_proxies: 0,
         };
 
         assert!(
