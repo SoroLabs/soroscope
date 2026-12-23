@@ -127,3 +127,4 @@ export function ConnectButton() {
     </motion.button>
   );
 }
+}

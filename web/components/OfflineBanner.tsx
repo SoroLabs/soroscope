@@ -2,7 +2,8 @@
 
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Wifi, WifiOff, X } from "lucide-react";
+import { RefreshCw, Wifi, WifiOff, X } from "lucide-react";
+import { offlineRequestQueue, type OfflineQueueStatus } from "../lib/requestQueue";
 
 type OfflineState = "online" | "offline" | "reconnecting";
 
@@ -13,14 +14,33 @@ type OfflineState = "online" | "offline" | "reconnecting";
  * - Shows a "Back online! Reconnecting..." success banner briefly when connectivity returns.
  * - Can be dismissed manually via the close button (persists for the current session until
  *   the offline state is re-triggered).
+ * - Shows the offline request queue (#1576): how many requests are queued, when
+ *   the last retry ran, and a manual Retry button. Stays visible while requests
+ *   are queued, even once back online.
  */
+function formatTime(ts: number | null): string {
+  if (!ts) return "never";
+  return new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
 export function OfflineBanner() {
   const [offlineState, setOfflineState] = useState<OfflineState>(
     typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "online"
   );
   const [dismissed, setDismissed] = useState(false);
+  const [queue, setQueue] = useState<OfflineQueueStatus>(() => offlineRequestQueue.getStatus());
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
+
+  // Track the offline queue and flush it automatically on reconnect.
+  useEffect(() => {
+    const unsubscribe = offlineRequestQueue.subscribe(setQueue);
+    const detach = offlineRequestQueue.attach(window);
+    return () => {
+      unsubscribe();
+      detach();
+    };
+  }, []);
 
   // Cleanup on unmount
   useEffect(() => {
@@ -74,18 +94,24 @@ export function OfflineBanner() {
     };
   }, [handleOnline, handleOffline]);
 
-  // If online and not reconnecting, or dismissed, don't show anything
-  if ((offlineState === "online") || dismissed) {
+  const hasQueue = queue.count > 0;
+
+  // If online with nothing queued, or dismissed, don't show anything
+  if ((offlineState === "online" && !hasQueue) || dismissed) {
     return null;
   }
 
   const isOffline = offlineState === "offline";
-  const isReconnecting = offlineState === "reconnecting";
+  const queueSummary = hasQueue
+    ? `${queue.count} request${queue.count === 1 ? "" : "s"} queued · last retry ${formatTime(queue.lastRetryAt)}${
+        queue.lastError ? ` · ${queue.lastError}` : ""
+      }`
+    : null;
 
   return (
     <AnimatePresence mode="wait">
       <motion.div
-        key={offlineState}
+        key={isOffline ? "offline" : "online"}
         initial={{ height: 0, opacity: 0, y: -20 }}
         animate={{ height: "auto", opacity: 1, y: 0 }}
         exit={{ height: 0, opacity: 0, y: -20 }}
@@ -93,6 +119,8 @@ export function OfflineBanner() {
         className="overflow-hidden"
       >
         <div
+          role="status"
+          aria-live="polite"
           className={`relative flex items-center justify-between gap-3 px-4 py-3 sm:px-6 lg:px-8 ${
             isOffline
               ? "bg-red-950/80 border-b border-red-800/50"
@@ -107,6 +135,7 @@ export function OfflineBanner() {
                 </span>
                 <span className="text-red-300">
                   You are offline. Check your connection.
+                  {hasQueue && " Actions will be sent when you reconnect."}
                 </span>
               </>
             ) : (
@@ -115,11 +144,30 @@ export function OfflineBanner() {
                   <Wifi className="h-4 w-4 text-emerald-400" />
                 </span>
                 <span className="text-emerald-300">
-                  Back online! Reconnecting...
+                  {queue.flushing ? "Back online! Sending queued requests..." : hasQueue ? "Back online." : "Back online! Reconnecting..."}
                 </span>
               </>
             )}
+            {queueSummary && (
+              <span className={`text-xs ${isOffline ? "text-red-200/80" : "text-emerald-200/80"}`} data-testid="offline-queue-status">
+                {queueSummary}
+              </span>
+            )}
           </div>
+
+          {hasQueue && (
+            <button
+              type="button"
+              onClick={() => {
+                void offlineRequestQueue.retryNow();
+              }}
+              disabled={isOffline || queue.flushing}
+              className="ml-auto inline-flex items-center gap-1.5 rounded-md border border-current/30 px-2.5 py-1 text-xs font-medium text-slate-100 transition-colors hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${queue.flushing ? "animate-spin" : ""}`} />
+              Retry now
+            </button>
+          )}
 
           <button
             type="button"

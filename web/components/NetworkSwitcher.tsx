@@ -8,6 +8,7 @@ import {
   NetworkConfig,
 } from "../context/NetworkContext";
 import { getSelectedNetwork, saveSelectedNetwork } from "../lib/localStorage";
+import { loadSettings } from "../lib/userSettings";
 
 interface NetworkSwitcherProps {
   className?: string;
@@ -19,6 +20,8 @@ export function NetworkSwitcher({ className = "", isMobile = false }: NetworkSwi
   const [localNetworkId, setLocalNetworkId] = useState<NetworkId>("testnet");
   const [isOpen, setIsOpen] = useState(false);
   const [latencies, setLatencies] = useState<Record<string, number>>({});
+  // Custom RPC override saved on /settings (#1584); re-read when the menu opens.
+  const [customRpcUrl, setCustomRpcUrl] = useState("");
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   const networkId = context ? context.networkId : localNetworkId;
@@ -38,6 +41,10 @@ export function NetworkSwitcher({ className = "", isMobile = false }: NetworkSwi
       }
     }
   }, [context]);
+
+  useEffect(() => {
+    setCustomRpcUrl(loadSettings().rpcUrl);
+  }, [isOpen]);
 
   useEffect(() => {
     if (isOpen) {
@@ -99,7 +106,7 @@ export function NetworkSwitcher({ className = "", isMobile = false }: NetworkSwi
           <span className={`inline-block h-2 w-2 rounded-full ${network.dotColor} animate-pulse`} />
           <span className="font-semibold">{network.shortName}</span>
           <span className={`hidden md:inline-block rounded px-1.5 py-0.5 text-[10px] uppercase font-mono ${network.badgeBg} ${network.badgeText} border ${network.badgeBorder}`}>
-            RPC
+            {customRpcUrl ? "Custom RPC" : "RPC"}
           </span>
         </div>
         <ChevronDown size={14} className={`text-slate-400 transition-transform duration-200 ${isOpen ? "rotate-180" : ""}`} />
@@ -147,7 +154,9 @@ export function NetworkSwitcher({ className = "", isMobile = false }: NetworkSwi
                       </div>
                       <div className="flex items-center gap-1 text-[10px] text-slate-400 font-mono mt-0.5 truncate max-w-[170px]">
                         <Server size={10} className="shrink-0 text-slate-500" />
-                        <span className="truncate">{net.rpcUrl.replace("https://", "").replace("http://", "")}</span>
+                        <span className="truncate" title={isSelected && customRpcUrl ? "Custom RPC from Settings" : undefined}>
+                          {(isSelected && customRpcUrl ? customRpcUrl : net.rpcUrl).replace("https://", "").replace("http://", "")}
+                        </span>
                         {latencies[net.id] && (
                           <span className={`ml-1 ${latencies[net.id] < 50 ? 'text-emerald-400' : 'text-amber-400'}`}>
                             {latencies[net.id]}ms

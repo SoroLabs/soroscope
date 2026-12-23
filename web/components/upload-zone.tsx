@@ -300,7 +300,7 @@ export function UploadZone({
         await response.json();
         setUploadState('success');
         if (typeof window !== 'undefined' && (window as { triggerConfetti?: () => void }).triggerConfetti) {
-          (window as { triggerConfetti: () => void }).triggerConfetti();
+          (window as unknown as { triggerConfetti: () => void }).triggerConfetti();
         }
         onFileReady?.(file);
         return true;

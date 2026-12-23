@@ -8,7 +8,7 @@ for (const route of dashboardRoutes) {
     await page.addScriptTag({ path: require.resolve('axe-core/axe.min.js') });
 
     const results = await page.evaluate(async () => {
-      const axe = (window as Window & { axe: { run: (context: Document, options: object) => Promise<{ violations: Array<{ id: string; impact: string; help: string; nodes: Array<{ target: string[] }> }> }> } }).axe;
+      const axe = (window as unknown as Window & { axe: { run: (context: Document, options: object) => Promise<{ violations: Array<{ id: string; impact: string; help: string; nodes: Array<{ target: string[] }> }> }> } }).axe;
       return axe.run(document, {
         runOnly: {
           type: 'tag',

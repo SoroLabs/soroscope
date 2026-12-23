@@ -12,6 +12,8 @@ import { OfflineBanner } from "../components/OfflineBanner";
 import { ToastHost } from "../components/Toast";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/router";
+import { DebugPanel } from "../components/DebugPanel";
+import { useEffect } from "react";
 
 const inter = Inter({
   subsets: ["latin"],
@@ -105,6 +107,8 @@ export default function App({ Component, pageProps }: AppProps) {
                 {/* Mounted app-wide so ? opens the shortcuts cheat sheet on every page. */}
                 <KeyboardShortcutsModal />
                 <ToastHost />
+                {/* Opt-in debug panel (?debug=1 or Ctrl+Shift+D); off when NEXT_PUBLIC_DEBUG_PANEL=off. */}
+                <DebugPanel />
               </WalletProvider>
             </NetworkProvider>
           </TelemetryProvider>
