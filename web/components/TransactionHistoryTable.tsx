@@ -2,16 +2,42 @@
 
 import React, { useEffect, useMemo, useState, useCallback } from 'react';
 import clsx from 'clsx';
-import { ExternalLink, Loader2, Download, Search, ArrowUp, ArrowDown, ArrowUpDown } from 'lucide-react';
-import type { TransactionRecord, TransactionStatus } from '../lib/sorobantypes';
+import {
+  ExternalLink,
+  Loader2,
+  Download,
+  Search,
+  ArrowUp,
+  ArrowDown,
+  ArrowUpDown,
+  RotateCcw,
+  X,
+} from 'lucide-react';
+import type { TransactionStatus } from '../lib/sorobantypes';
 import { paginate } from '../lib/paginationUtils';
-import { DEFAULT_TRANSACTION_FILTER, filterTransactions, type TransactionFilter } from '../lib/transactionFilters';
+import {
+  DEFAULT_TRANSACTION_FILTER,
+  filterTransactions,
+  type TransactionFilter,
+} from '../lib/transactionFilters';
+import {
+  DEFAULT_HISTORY_FILTERS,
+  buildReplayPayload,
+  clearSessionHistoryFilters,
+  loadSessionHistoryFilters,
+  saveReplayPayload,
+  saveSessionHistoryFilters,
+  type HistoryFilters,
+  type HistoryRecordLike,
+  type ReplaySimulationPayload,
+} from '../lib/historyStorage';
 import { CopyButton } from './CopyButton';
+import { exportTransactionsToCsv, exportReport } from '../lib/exportReport';
 import { exportTransactionsToCsv, type TransactionHistoryRow } from '../lib/exportReport';
 import { useInfiniteScroll } from '../hooks/useInfiniteScroll';
 
 const PER_PAGE = 10;
-const PAGE_SIZE_OPTIONS = [10, 25, 50] as const;
+const PAGE_SIZE_OPTIONS = [10, 25, 50, 100] as const;
 
 type SortKey = 'timestamp' | 'fee' | 'status';
 type SortDirection = 'asc' | 'desc';
@@ -135,8 +161,22 @@ function SkeletonRow() {
   );
 }
 
+function getVisiblePageNumbers(currentPage: number, totalPages: number): (number | 'ellipsis')[] {
+  if (totalPages <= 7) {
+    return Array.from({ length: totalPages }, (_, i) => i + 1);
+  }
+  const pages: (number | 'ellipsis')[] = [1];
+  const start = Math.max(2, currentPage - 1);
+  const end = Math.min(totalPages - 1, currentPage + 1);
+  if (start > 2) pages.push('ellipsis');
+  for (let p = start; p <= end; p++) pages.push(p);
+  if (end < totalPages - 1) pages.push('ellipsis');
+  pages.push(totalPages);
+  return pages;
+}
+
 interface TransactionHistoryTableProps {
-  transactions: TransactionRecord[];
+  transactions: HistoryRecordLike[];
   loading?: boolean;
   /** Whether to use Infinite Scroll pagination for event logs (default: true). */
   enableInfiniteScroll?: boolean;
@@ -146,30 +186,98 @@ interface TransactionHistoryTableProps {
   onStatusFilterChange?: (status: TransactionStatus | 'all') => void;
   /** Called when the function-name filter changes. Should be memoized by the caller (e.g. via useCallback). */
   onFunctionFilterChange?: (functionName: string) => void;
+  /** Called when the user clicks "Replay simulation" to prefill the simulation form. */
+  onReplaySimulation?: (payload: ReplaySimulationPayload) => void;
 }
 
 export function TransactionHistoryTable({
   transactions,
   loading = false,
   enableInfiniteScroll = true,
-  filter = DEFAULT_TRANSACTION_FILTER,
+  filter,
   onStatusFilterChange,
   onFunctionFilterChange,
+  onReplaySimulation,
 }: TransactionHistoryTableProps) {
+  const [sessionFilters, setSessionFilters] = useState<HistoryFilters>(() =>
+    loadSessionHistoryFilters(),
+  );
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<number>(PER_PAGE);
   const [visibleLimit, setVisibleLimit] = useState(PER_PAGE);
   const [isFetchingMore, setIsFetchingMore] = useState(false);
   const [isInfiniteMode, setIsInfiniteMode] = useState(enableInfiniteScroll);
-  const [searchQuery, setSearchQuery] = useState('');
   const [sortKey, setSortKey] = useState<SortKey | null>(null);
   const [sortDirection, setSortDirection] = useState<SortDirection>('desc');
 
-  const filteredTransactions = useMemo(
-    () => filterTransactions(transactions, filter),
-    [transactions, filter],
+  const isStatusControlled = Boolean(filter && onStatusFilterChange);
+  const isFunctionControlled = Boolean(filter && onFunctionFilterChange);
+
+  const activeFilter: HistoryFilters = useMemo(
+    () => ({
+      status: isStatusControlled
+        ? (filter?.status ?? DEFAULT_TRANSACTION_FILTER.status)
+        : sessionFilters.status,
+      functionName: isFunctionControlled
+        ? (filter?.functionName ?? DEFAULT_TRANSACTION_FILTER.functionName)
+        : sessionFilters.functionName,
+      contract: sessionFilters.contract,
+      dateFrom: sessionFilters.dateFrom,
+      dateTo: sessionFilters.dateTo,
+      searchQuery: sessionFilters.searchQuery,
+    }),
+    [isStatusControlled, isFunctionControlled, filter, sessionFilters],
   );
 
+  // Persist session filter changes so filters survive navigation within the session.
+  useEffect(() => {
+    saveSessionHistoryFilters(sessionFilters);
+  }, [sessionFilters]);
+
+  const updateSessionFilter = useCallback(
+    <K extends keyof HistoryFilters>(key: K, value: HistoryFilters[K]) => {
+      setSessionFilters((prev) => ({ ...prev, [key]: value }));
+    },
+    [],
+  );
+
+  const handleStatusChange = useCallback(
+    (nextStatus: TransactionStatus | 'all') => {
+      updateSessionFilter('status', nextStatus);
+      onStatusFilterChange?.(nextStatus);
+    },
+    [updateSessionFilter, onStatusFilterChange],
+  );
+
+  const handleFunctionChange = useCallback(
+    (nextFn: string) => {
+      updateSessionFilter('functionName', nextFn);
+      onFunctionFilterChange?.(nextFn);
+    },
+    [updateSessionFilter, onFunctionFilterChange],
+  );
+
+  const handleClearFilters = useCallback(() => {
+    setSessionFilters({ ...DEFAULT_HISTORY_FILTERS });
+    clearSessionHistoryFilters();
+    onStatusFilterChange?.('all');
+    onFunctionFilterChange?.('');
+  }, [onStatusFilterChange, onFunctionFilterChange]);
+
+  const handleReplay = useCallback(
+    (tx: HistoryRecordLike) => {
+      const payload = buildReplayPayload(tx);
+      if (!payload) return;
+      saveReplayPayload(payload);
+      onReplaySimulation?.(payload);
+    },
+    [onReplaySimulation],
+  );
+
+  const filteredTransactions = useMemo(
+    () => filterTransactions(transactions, activeFilter),
+    [transactions, activeFilter],
+  );
   // Real-time text search across contract address and method name.
   const searchedTransactions = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -182,9 +290,9 @@ export function TransactionHistoryTable({
   }, [filteredTransactions, searchQuery]);
 
   const sortedTransactions = useMemo(() => {
-    if (!sortKey) return searchedTransactions;
+    if (!sortKey) return filteredTransactions;
     const dir = sortDirection === 'asc' ? 1 : -1;
-    return [...searchedTransactions].sort((a, b) => {
+    return [...filteredTransactions].sort((a, b) => {
       if (sortKey === 'timestamp') {
         return (new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()) * dir;
       }
@@ -193,7 +301,7 @@ export function TransactionHistoryTable({
       }
       return (STATUS_ORDER[a.status] - STATUS_ORDER[b.status]) * dir;
     });
-  }, [searchedTransactions, sortKey, sortDirection]);
+  }, [filteredTransactions, sortKey, sortDirection]);
 
   const handleSort = useCallback((key: SortKey) => {
     setSortKey((prevKey) => {
@@ -208,13 +316,11 @@ export function TransactionHistoryTable({
     setVisibleLimit(PER_PAGE);
   }, []);
 
-  // Jump back to the first page/batch whenever the filter itself changes.
-  // Relies on `filter` being a stable (memoized) reference from the parent —
-  // otherwise a new object on every render would re-trigger this on every render too.
+  // Jump back to the first page/batch whenever filters or page size change.
   useEffect(() => {
     setPage(1);
     setVisibleLimit(PER_PAGE);
-  }, [filter, searchQuery, pageSize]);
+  }, [activeFilter, pageSize]);
 
   const { items: pageItems, page: currentPage, totalPages, total } = useMemo(
     () => paginate(sortedTransactions, page, pageSize),
@@ -255,7 +361,8 @@ export function TransactionHistoryTable({
     exportTransactionsToCsv(sortedTransactions as unknown as TransactionHistoryRow[]);
   }, [sortedTransactions]);
 
-  const exportToJSON = useCallback(() => {    const jsonContent = JSON.stringify(transactions, null, 2);
+  const exportToJSON = useCallback(() => {
+    const jsonContent = JSON.stringify(transactions, null, 2);
     const blob = new Blob([jsonContent], { type: 'application/json;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -267,49 +374,99 @@ export function TransactionHistoryTable({
     URL.revokeObjectURL(url);
   }, [transactions]);
 
-  const hasActiveFilter = filter.status !== 'all' || filter.functionName.trim().length > 0;
+  const hasActiveFilter =
+    activeFilter.status !== 'all' ||
+    activeFilter.functionName.trim().length > 0 ||
+    activeFilter.contract.trim().length > 0 ||
+    activeFilter.dateFrom.trim().length > 0 ||
+    activeFilter.dateTo.trim().length > 0 ||
+    activeFilter.searchQuery.trim().length > 0;
 
-  const filterControls = (onStatusFilterChange || onFunctionFilterChange) && (
-    <div className="flex flex-col gap-2 border-b border-[#30363d] px-4 py-3 sm:flex-row sm:items-center">
-      <div className="relative flex-1">
-        <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#8b949e]" />
-        <input
-          type="text"
-          value={filter.functionName}
-          onChange={(e) => onFunctionFilterChange?.(e.target.value)}
-          placeholder="Filter by function name..."
-          aria-label="Filter by function name"
-          className="w-full rounded border border-[#30363d] bg-[#161b22] py-1.5 pl-8 pr-2 text-xs text-[#c9d1d9] placeholder:text-[#6e7681] focus:outline-none focus:ring-1 focus:ring-cyan-500/50"
-        />
-      </div>
-      <select
-        value={filter.status}
-        onChange={(e) => onStatusFilterChange?.(e.target.value as TransactionStatus | 'all')}
-        aria-label="Filter by status"
-        className="rounded border border-[#30363d] bg-[#161b22] px-2 py-1.5 text-xs text-[#c9d1d9] focus:outline-none focus:ring-1 focus:ring-cyan-500/50"
-      >
-        <option value="all">All statuses</option>
-        <option value="success">Success</option>
-        <option value="failed">Failed</option>
-        <option value="pending">Pending</option>
-      </select>
-    </div>
-  );
-
-  const searchControls = (
-    <div className="border-b border-[#30363d] px-4 py-3">
+  const filterAndSearchControls = (
+    <div className="space-y-2 border-b border-[#30363d] px-4 py-3">
+      {/* Search across contract, function, error text, and hash */}
       <div className="relative">
         <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#8b949e]" />
         <input
           type="text"
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder="Search by contract address or method name..."
-          aria-label="Search by contract address or method name"
+          value={activeFilter.searchQuery}
+          onChange={(e) => updateSessionFilter('searchQuery', e.target.value)}
+          placeholder="Search by contract, function, error text, or hash..."
+          aria-label="Search by contract, function, error text, or hash"
           className="w-full rounded border border-[#30363d] bg-[#161b22] py-1.5 pl-8 pr-2 text-xs text-[#c9d1d9] placeholder:text-[#6e7681] focus:outline-none focus:ring-1 focus:ring-cyan-500/50"
         />
       </div>
+
+      {/* Structured filters: status, contract, function, date range */}
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-6">
+        <select
+          value={activeFilter.status}
+          onChange={(e) => handleStatusChange(e.target.value as TransactionStatus | 'all')}
+          aria-label="Filter by status"
+          className="rounded border border-[#30363d] bg-[#161b22] px-2 py-1.5 text-xs text-[#c9d1d9] focus:outline-none focus:ring-1 focus:ring-cyan-500/50"
+        >
+          <option value="all">All statuses</option>
+          <option value="success">Success</option>
+          <option value="failed">Failed</option>
+          <option value="pending">Pending</option>
+        </select>
+
+        <input
+          type="text"
+          value={activeFilter.contract}
+          onChange={(e) => updateSessionFilter('contract', e.target.value)}
+          placeholder="Contract ID..."
+          aria-label="Filter by contract"
+          className="rounded border border-[#30363d] bg-[#161b22] px-2.5 py-1.5 text-xs text-[#c9d1d9] placeholder:text-[#6e7681] focus:outline-none focus:ring-1 focus:ring-cyan-500/50"
+        />
+
+        <input
+          type="text"
+          value={activeFilter.functionName}
+          onChange={(e) => handleFunctionChange(e.target.value)}
+          placeholder="Function name..."
+          aria-label="Filter by function name"
+          className="rounded border border-[#30363d] bg-[#161b22] px-2.5 py-1.5 text-xs text-[#c9d1d9] placeholder:text-[#6e7681] focus:outline-none focus:ring-1 focus:ring-cyan-500/50"
+        />
+
+        <input
+          type="date"
+          value={activeFilter.dateFrom}
+          onChange={(e) => updateSessionFilter('dateFrom', e.target.value)}
+          aria-label="Filter from date"
+          title="From date"
+          className="rounded border border-[#30363d] bg-[#161b22] px-2 py-1.5 text-xs text-[#c9d1d9] focus:outline-none focus:ring-1 focus:ring-cyan-500/50"
+        />
+
+        <input
+          type="date"
+          value={activeFilter.dateTo}
+          onChange={(e) => updateSessionFilter('dateTo', e.target.value)}
+          aria-label="Filter to date"
+          title="To date"
+          className="rounded border border-[#30363d] bg-[#161b22] px-2 py-1.5 text-xs text-[#c9d1d9] focus:outline-none focus:ring-1 focus:ring-cyan-500/50"
+        />
+
+        <button
+          type="button"
+          onClick={handleClearFilters}
+          disabled={!hasActiveFilter}
+          className={clsx(
+            'inline-flex items-center justify-center gap-1 rounded border border-[#30363d] bg-[#161b22] px-2.5 py-1.5 text-xs text-[#8b949e] transition-colors',
+            hasActiveFilter
+              ? 'hover:border-[#8b949e] hover:text-[#c9d1d9]'
+              : 'cursor-not-allowed opacity-40',
+          )}
+        >
+          <X className="h-3 w-3" /> Clear
+        </button>
+      </div>
     </div>
+  );
+
+  const visiblePages = useMemo(
+    () => getVisiblePageNumbers(currentPage, totalPages),
+    [currentPage, totalPages],
   );
 
   const paginationControls = !isInfiniteMode && totalPages > 1 && (
@@ -333,11 +490,17 @@ export function TransactionHistoryTable({
         <PaginationButton disabled={currentPage <= 1} onClick={() => setPage(currentPage - 1)}>
           Prev
         </PaginationButton>
-        {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => (
-          <PaginationButton key={p} active={p === currentPage} onClick={() => setPage(p)}>
-            {p}
-          </PaginationButton>
-        ))}
+        {visiblePages.map((p, idx) =>
+          p === 'ellipsis' ? (
+            <span key={`ellipsis-${idx}`} className="px-1 text-xs text-[#8b949e]">
+              …
+            </span>
+          ) : (
+            <PaginationButton key={p} active={p === currentPage} onClick={() => setPage(p)}>
+              {p}
+            </PaginationButton>
+          ),
+        )}
         <PaginationButton
           disabled={currentPage >= totalPages}
           onClick={() => setPage(currentPage + 1)}
@@ -358,18 +521,14 @@ export function TransactionHistoryTable({
 
   return (
     <div className="overflow-hidden rounded-lg border border-[#30363d] bg-[#0d1117]">
-      <div className="flex items-center justify-end border-b border-[#30363d] px-4 py-2">
+      <div className="flex items-center justify-end gap-2 border-b border-[#30363d] px-4 py-2">
         <button
           type="button"
           onClick={exportFilteredToCSV}
           className="inline-flex items-center gap-1 rounded border border-[#30363d] bg-[#161b22] px-2.5 py-1.5 text-xs text-[#8b949e] hover:border-[#8b949e] hover:text-[#c9d1d9]"
         >
-          <Download className="h-3 w-3" /> Export CSV
+          <Download className="h-3 w-3" /> Export Filtered CSV
         </button>
-      </div>
-      {filterControls}
-      {searchControls}
-      <div className="flex items-center justify-end border-b border-[#30363d] px-4 py-3">
         <button
           type="button"
           onClick={exportToCSV}
@@ -378,6 +537,7 @@ export function TransactionHistoryTable({
           <Download className="h-3 w-3" /> Export CSV
         </button>
       </div>
+      {filterAndSearchControls}
       <div className="overflow-x-auto">
         <table className="w-full border-collapse text-sm">
           <thead className="border-b border-[#30363d] bg-[#161b22]">
@@ -424,6 +584,11 @@ export function TransactionHistoryTable({
                         <span className="truncate">{tx.hash}</span>
                         <CopyButton text={tx.hash} />
                       </div>
+                      {tx.error && (
+                        <div className="mt-1 truncate text-[11px] text-red-400" title={tx.error}>
+                          {tx.error}
+                        </div>
+                      )}
                     </td>
                     <td className="px-4 py-3 text-xs text-[#c9d1d9]">{tx.functionName}</td>
                     <td className="px-4 py-3">{statusBadge(tx.status)}</td>
@@ -434,14 +599,25 @@ export function TransactionHistoryTable({
                       {tx.fee ? `${tx.fee} XLM` : '—'}
                     </td>
                     <td className="px-4 py-3">
-                      <a
-                        href={`${explorerUrl}/tx/${tx.hash}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-xs text-cyan-400 hover:text-cyan-300"
-                      >
-                        View <ExternalLink className="h-3 w-3" />
-                      </a>
+                      <div className="flex items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() => handleReplay(tx)}
+                          title="Replay simulation with saved parameters"
+                          aria-label={`Replay simulation for ${tx.functionName}`}
+                          className="inline-flex items-center gap-1 rounded border border-[#30363d] bg-[#161b22] px-2 py-1 text-xs text-cyan-400 hover:border-cyan-500/60 hover:text-cyan-300 transition-colors"
+                        >
+                          <RotateCcw className="h-3 w-3" /> Replay
+                        </button>
+                        <a
+                          href={`${explorerUrl}/tx/${tx.hash}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-xs text-cyan-400 hover:text-cyan-300"
+                        >
+                          View <ExternalLink className="h-3 w-3" />
+                        </a>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -450,7 +626,7 @@ export function TransactionHistoryTable({
       </div>
       {!loading && visibleTransactions.length === 0 && (
         <div className="px-4 py-8 text-center text-sm text-[#8b949e]">
-          No transactions match your search.
+          No transactions match your filters.
         </div>
       )}
       {paginationControls}
@@ -468,7 +644,7 @@ export function TransactionHistoryTable({
       <div className="flex items-center justify-between border-t border-[#30363d] px-4 py-3">
         <span className="text-xs text-[#8b949e]">
           {total} transaction{total === 1 ? '' : 's'}
-          {hasActiveFilter || searchQuery.trim() ? ' (filtered)' : ''}
+          {hasActiveFilter ? ' (filtered)' : ''}
         </span>
         <div className="flex items-center gap-2">
           <button
