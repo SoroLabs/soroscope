@@ -535,7 +535,9 @@ export default function Home() {
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <link rel="icon" href="/favicon.ico" />
       </Head>
-      <main className="min-h-screen bg-slate-950 text-slate-100">
+      {/* overflow-x-clip: dense dashboard panels must never produce a
+          horizontal body scrollbar at 375px (issue #1570). */}
+      <main className="min-h-screen overflow-x-clip bg-slate-950 text-slate-100">
         <HeaderNav tab={tab} setTab={navigateToTab} />
 
         <section className="mx-auto max-w-6xl px-4 py-6 sm:px-6 lg:px-8">
@@ -598,9 +600,11 @@ export default function Home() {
             </ErrorBoundary>
           </div>
 
-          {/* Side-by-side Rust/WASM panes need the full content width. */}
+          {/* Side-by-side Rust/WASM panes need the full content width; the
+              pane row scrolls horizontally on narrow screens instead of
+              pushing the page wider (issue #1570). */}
           {tab === "disassembly" && (
-            <section className="mb-6 rounded-2xl border border-slate-800 bg-slate-900/70 p-5">
+            <section className="mb-6 overflow-x-auto rounded-2xl border border-slate-800 bg-slate-900/70 p-5">
               <WasmDisassemblyViewer wasmFile={wasmFile} />
             </section>
           )}
@@ -634,8 +638,9 @@ export default function Home() {
           ) : null}
 
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-            {/* Left Column - Function Selection & Form */}
-            <div className="space-y-4">
+            {/* Left Column - Function Selection & Form (min-w-0 so grid
+                children shrink instead of widening the page on mobile) */}
+            <div className="min-w-0 space-y-4">
               <WalletBalanceCard />
               <FunctionSidebar
                 functions={MOCK_CONTRACT_FUNCTIONS}
@@ -693,6 +698,7 @@ export default function Home() {
             </div>
 
             {/* Right Column - Results / Schema / Transactions / History / Analytics */}
+            <div className="min-w-0 rounded-2xl border border-slate-800 bg-slate-900/70 p-5">
             <div
               className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5"
               style={{ minHeight: PANEL_MIN_HEIGHTS.explorer }}
@@ -824,7 +830,7 @@ export default function Home() {
           </section>
 
           {/* Contract Source & XDR Viewer Section */}
-          <div className="mt-6 rounded-2xl border border-slate-800 bg-slate-900/70 p-5">
+          <div className="mt-6 overflow-x-auto rounded-2xl border border-slate-800 bg-slate-900/70 p-5">
             <SourceCodeViewer currentResult={currentResult} />
           </div>
         </section>

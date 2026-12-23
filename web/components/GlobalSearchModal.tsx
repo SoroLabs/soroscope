@@ -29,6 +29,9 @@ import { useOptionalNetwork, type NetworkId } from '../context/NetworkContext';
  */
 export const SEARCH_COMMAND_EVENT = 'soroscope:search-command';
 
+/** Every tabbable element inside the dialog, in DOM order (skips tabIndex={-1} options). */
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]):not([tabindex="-1"]), input:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
 function browserStorage(): Storage | null {
   try {
     return typeof window !== 'undefined' ? window.localStorage : null;
@@ -42,6 +45,15 @@ function browserStorage(): Storage | null {
  * (#1587).
  *
  * Mounted once in `_app`, so Cmd+K / Ctrl+K works on every page without moving
+ * the mouse to the header.
+ *
+ * Accessibility (issue #1571):
+ * - Cmd/Ctrl+K toggles the modal and moves focus into the search input.
+ * - ArrowUp/Down move the active option, Enter runs it, Escape closes.
+ * - Tab is trapped inside the dialog so keyboard focus never escapes behind it.
+ * - Focus is restored to the previously focused element on close.
+ * - ARIA: `dialog` + `combobox`/`listbox`/`option` roles with
+ *   `aria-activedescendant` linking the input to the highlighted option.
  * the mouse to the header. With an empty query, recently used commands are
  * listed first; they persist across reloads.
  */
@@ -54,6 +66,9 @@ export function GlobalSearchModal() {
   const [highlight, setHighlight] = useState(0);
   const [recentIds, setRecentIds] = useState<string[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  /** Element that had focus before the modal opened; restored on close. */
+  const previousFocusRef = useRef<HTMLElement | null>(null);
 
   const commands = useMemo(
     () =>
@@ -77,6 +92,20 @@ export function GlobalSearchModal() {
     setOpen(false);
     setQuery('');
     setHighlight(0);
+
+    // Restore focus to the trigger element so keyboard users are not dropped
+    // back at the top of the document (no focus loss on close).
+    const previous = previousFocusRef.current;
+    previousFocusRef.current = null;
+    if (previous && document.contains(previous)) {
+      window.setTimeout(() => previous.focus(), 0);
+    }
+  }, []);
+
+  const openModal = useCallback(() => {
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setOpen(true);
   }, []);
 
   const runCommand = useCallback(
@@ -102,31 +131,33 @@ export function GlobalSearchModal() {
 
   // Global shortcut listener — intentionally on window so it fires regardless
   // of which element currently has focus.
-  // Fixed: Properly handle listener cleanup to prevent duplicates and ensure
-  // the modal can be opened/closed reliably with Esc key.
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       // Handle search shortcut (Cmd+K or Ctrl+K)
       if (isSearchShortcut(event)) {
         event.preventDefault();
-        setOpen((prev) => !prev);
+        if (open) {
+          close();
+        } else {
+          openModal();
+        }
         return;
       }
-      
+
       // Handle dismiss shortcut (Escape) — only if modal is open
       if (isDismissShortcut(event) && open) {
         event.preventDefault();
-        setOpen(false);
+        close();
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
-    
+
     // Cleanup: Remove listener when component unmounts or dependencies change
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [open]);
+  }, [open, close, openModal]);
 
   // Focus the input and lock background scroll while the overlay is up.
   useEffect(() => {
@@ -149,6 +180,11 @@ export function GlobalSearchModal() {
 
   if (!open) return null;
 
+  const activeOptionId =
+    results.length > 0
+      ? `global-search-option-${results[Math.min(highlight, results.length - 1)].id}`
+      : undefined;
+
   const handleInputKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'ArrowDown') {
       event.preventDefault();
@@ -159,6 +195,30 @@ export function GlobalSearchModal() {
     } else if (event.key === 'Enter') {
       event.preventDefault();
       runCommand(results[Math.min(highlight, Math.max(results.length - 1, 0))]);
+    }
+  };
+
+  // Tab / Shift+Tab cycle within the dialog instead of escaping to the page
+  // behind the modal (focus trap). Options use tabIndex={-1} (combobox
+  // pattern), so the tab stops are the input and the close button.
+  const handlePanelKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== 'Tab') return;
+
+    const focusables = panelRef.current
+      ? Array.from(panelRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
+      : [];
+    if (focusables.length < 2) return;
+
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement;
+
+    if (event.shiftKey && active === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && active === last) {
+      event.preventDefault();
+      first.focus();
     }
   };
 
@@ -175,7 +235,11 @@ export function GlobalSearchModal() {
         aria-hidden="true"
       />
 
-      <div className="relative z-10 w-full max-w-xl overflow-hidden rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl">
+      <div
+        ref={panelRef}
+        onKeyDown={handlePanelKeyDown}
+        className="relative z-10 w-full max-w-xl overflow-hidden rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl"
+      >
         <div className="flex items-center gap-3 border-b border-slate-800 px-4 py-3">
           <Search className="h-4 w-4 shrink-0 text-slate-500" aria-hidden="true" />
           <input
@@ -185,6 +249,9 @@ export function GlobalSearchModal() {
             aria-expanded="true"
             aria-controls="global-search-results"
             aria-autocomplete="list"
+            aria-activedescendant={activeOptionId}
+            aria-label="Search pages, functions and settings"
+            placeholder="Search pages, functions and settings..."
             aria-label="Search commands"
             aria-activedescendant={results[highlight] ? `global-search-option-${results[highlight].id}` : undefined}
             placeholder="Search pages, functions and actions..."
@@ -203,7 +270,7 @@ export function GlobalSearchModal() {
           </button>
         </div>
 
-        <ul id="global-search-results" role="listbox" className="max-h-80 overflow-y-auto py-2">
+        <ul id="global-search-results" role="listbox" aria-label="Search results" className="max-h-80 overflow-y-auto py-2">
           {results.length === 0 && (
             <li className="px-4 py-6 text-center text-sm text-slate-500">
               No matches for &ldquo;{query}&rdquo;
@@ -212,6 +279,7 @@ export function GlobalSearchModal() {
 
           {results.map((command, index) => (
             <li
+              key={command.id}
               key={`${command.group}-${command.id}`}
               id={`global-search-option-${command.id}`}
               role="option"
