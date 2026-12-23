@@ -19,6 +19,7 @@ pub mod fee_store;
 mod gas_golfing;
 mod grpc;
 mod graphql;
+mod health;
 pub mod host_import_heat;
 pub mod insights;
 mod jobs;
@@ -911,6 +912,10 @@ pub struct AppState {
     metrics: Arc<AppMetrics>,
     /// WebSocket event bus for simulation jobs.
     simulation_bus: Arc<SimulationBus>,
+    /// Recent `/readyz` dependency check results.
+    readiness: health::ReadinessCache,
+    /// Set once a shutdown signal arrives; `/readyz` then reports draining.
+    draining: Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[derive(Clone)]
@@ -2690,71 +2695,60 @@ async fn health_check() -> &'static str {
 
 /// `/healthz` — Kubernetes liveness probe.
 ///
-/// Returns 200 OK as long as the process is running. No external dependency
-/// checks are performed; a live process is always considered alive.
-async fn healthz() -> impl IntoResponse {
-    (StatusCode::OK, axum::Json(serde_json::json!({"status": "ok"})))
+/// Returns 200 with build information as long as the process is running. No
+/// external dependency checks are performed.
+async fn healthz() -> Json<health::Liveness> {
+    Json(health::liveness())
 }
 
 /// `/readyz` — Kubernetes readiness probe.
 ///
-/// Evaluates DB and RPC connectivity. Returns 200 when all checks pass, or
-/// 503 when at least one dependency is unavailable (the pod should be removed
-/// from the load-balancer rotation until it recovers).
+/// Checks RPC, database, cache and job queue (see [`health`] for timeouts and
+/// caching). Returns 200 when all pass and no resource alarm is critical, or
+/// 503 otherwise, so the pod is removed from the load-balancer rotation until
+/// it recovers.
 async fn readyz(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    // Issue #1425: the drain coordinator flips readiness to false the instant
-    // SIGTERM/SIGINT arrives, before any subsystem starts winding down, so the
+    // Issue #1425: report draining as soon as SIGTERM/SIGINT arrives so the
     // load balancer stops routing new traffic while in-flight work drains.
-    if state.shutdown.is_shutting_down() {
+    if state.draining.load(std::sync::atomic::Ordering::Relaxed) {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
-            axum::Json(serde_json::json!({
+            Json(serde_json::json!({
                 "status": "draining",
-                "checks": {
-                    "shutdown": "in_progress"
-                }
+                "checks": { "shutdown": "in_progress" }
             })),
         );
     }
 
-    let rpc_healthy = state
-        .provider_registry
-        .provider_reports()
-        .await
-        .iter()
-        .any(|p| p.healthy);
+    let reports = state
+        .readiness
+        .get_or_run(|| async {
+            let timeout = health::CHECK_TIMEOUT;
+            let (rpc, database, cache, job_queue) = tokio::join!(
+                health::run_check("rpc", timeout, state.provider_registry.check_reachable()),
+                health::run_check("database", timeout, state.fee_store.ping()),
+                health::run_check("cache", timeout, state.cache.ping()),
+                health::run_check("job_queue", timeout, state.job_queue.ping()),
+            );
+            health::CheckReports::from([rpc, database, cache, job_queue])
+        })
+        .await;
 
     // Issue #1411: a critical resource alarm takes the instance out of rotation.
     let alarms = crate::sys_alarms::resource_alarm_state();
     let critical: Vec<&str> = alarms.critical_resources().iter().map(|r| r.as_str()).collect();
-
-    if rpc_healthy && critical.is_empty() {
-        (
-            StatusCode::OK,
-            axum::Json(serde_json::json!({
-                "status": "ready",
-                "checks": {
-                    "rpc": "ok",
-                    "resources": alarms.snapshot()
-                }
-            })),
-        )
-    } else {
-        if !critical.is_empty() {
-            tracing::warn!(critical = ?critical, "readyz failing on critical resource alarm");
-        }
-        let rpc_status = if rpc_healthy { "ok" } else { "unhealthy" };
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            axum::Json(serde_json::json!({
-                "status": "not ready",
-                "checks": {
-                    "rpc": rpc_status,
-                    "resources": alarms.snapshot()
-                }
-            })),
-        )
+    if !critical.is_empty() {
+        tracing::warn!(critical = ?critical, "readyz failing on critical resource alarm");
     }
+
+    let (code, status) = if health::all_ok(&reports) && critical.is_empty() {
+        (StatusCode::OK, "ready")
+    } else {
+        (StatusCode::SERVICE_UNAVAILABLE, "not ready")
+    };
+    let mut checks = serde_json::json!(reports);
+    checks["resources"] = alarms.snapshot();
+    (code, Json(serde_json::json!({ "status": status, "checks": checks })))
 }
 
 async fn registry_providers(
@@ -3513,6 +3507,7 @@ async fn main() {
     );
     registry.attach_metrics((*app_metrics).clone());
 
+    let draining = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let app_state = Arc::new(AppState {
         engine: SimulationEngine::with_registry_and_cache(
             Arc::clone(&registry),
@@ -3529,6 +3524,8 @@ async fn main() {
         fee_store,
         metrics: Arc::clone(&app_metrics),
         simulation_bus,
+        readiness: health::ReadinessCache::new(health::CACHE_TTL),
+        draining: Arc::clone(&draining),
     });
 
     // ── Issue #592: System Resource Alarm Monitor ────────────────────────
@@ -3699,7 +3696,7 @@ async fn main() {
     });
 
     axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal(shutdown_tx.clone()))
+        .with_graceful_shutdown(shutdown_signal(shutdown_tx.clone(), draining))
         .await
         .expect("Server failed to start");
 
@@ -3713,7 +3710,10 @@ async fn main() {
 }
 
 /// Wait for Ctrl+C / SIGTERM, then broadcast shutdown to all worker loops.
-async fn shutdown_signal(shutdown_tx: tokio::sync::broadcast::Sender<()>) {
+async fn shutdown_signal(
+    shutdown_tx: tokio::sync::broadcast::Sender<()>,
+    draining: Arc<std::sync::atomic::AtomicBool>,
+) {
     let ctrl_c = async {
         tokio::signal::ctrl_c()
             .await
@@ -3740,6 +3740,7 @@ async fn shutdown_signal(shutdown_tx: tokio::sync::broadcast::Sender<()>) {
         },
     }
 
+    draining.store(true, std::sync::atomic::Ordering::Relaxed);
     tracing::info!("Shutdown signal received; notifying background workers");
     let _ = shutdown_tx.send(());
 }

@@ -526,6 +526,13 @@ impl JobQueue {
         self.submit_with_timeout(job_type, payload, webhook, None).await
     }
 
+    /// Readiness check: both the job database and the Redis queue respond.
+    pub async fn ping(&self) -> Result<(), JobError> {
+        self.pool.execute("SELECT 1").await?;
+        self.queue_depth().await?;
+        Ok(())
+    }
+
     /// Number of jobs currently waiting in the Redis queue. Used for the
     /// `job_queue_depth` metric.
     pub async fn queue_depth(&self) -> Result<i64, JobError> {

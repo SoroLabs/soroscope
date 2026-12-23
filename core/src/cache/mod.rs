@@ -108,6 +108,16 @@ impl SimulationCache {
         None
     }
 
+    /// Readiness check: the on-disk tier can be read. Sled does blocking I/O,
+    /// so the read runs on the blocking pool.
+    pub async fn ping(&self) -> Result<(), CacheError> {
+        let l2 = self.l2.clone();
+        tokio::task::spawn_blocking(move || l2.contains_key("readyz"))
+            .await
+            .map_err(std::io::Error::from)??;
+        Ok(())
+    }
+
     pub async fn set(&self, key: String, result: SimulationResult) {
         let entry = CacheEntry {
             ledger_sequence: result.latest_ledger,

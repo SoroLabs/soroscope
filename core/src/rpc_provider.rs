@@ -1008,6 +1008,30 @@ impl ProviderRegistry {
         Ok(sequence)
     }
 
+    /// Readiness check: probe the available providers concurrently and succeed
+    /// as soon as one answers. Breaker state and scores are left untouched.
+    /// Dropping the future aborts the outstanding probes.
+    pub async fn check_reachable(self: &Arc<Self>) -> Result<(), String> {
+        let states = self.states.read().await.values().cloned().collect::<Vec<_>>();
+        let mut probes = tokio::task::JoinSet::new();
+        for state in states {
+            if self.is_available(state.clone()).await {
+                let registry = Arc::clone(self);
+                probes.spawn(async move { registry.probe_provider(&state).await });
+            }
+        }
+
+        let mut last_error = "no RPC provider available".to_string();
+        while let Some(result) = probes.join_next().await {
+            match result {
+                Ok(Ok(_)) => return Ok(()),
+                Ok(Err(error)) => last_error = error,
+                Err(error) => last_error = error.to_string(),
+            }
+        }
+        Err(last_error)
+    }
+
     async fn find_by_url(&self, url: &str) -> Option<Arc<ProviderState>> {
         let states = self.states.read().await;
         states.get(url).cloned()
@@ -1325,6 +1349,31 @@ mod tests {
     async fn expire_cooldown(registry: &ProviderRegistry, url: &str) {
         let state = registry.find_by_url(url).await.unwrap();
         state.cooldown_ms.store(0, Ordering::Relaxed);
+    }
+
+    #[tokio::test]
+    async fn check_reachable_needs_one_answering_provider() {
+        let up = spawn_rpc_stub(200, HEALTHY_BODY).await;
+        let down = spawn_rpc_stub(500, "{}").await;
+
+        let registry =
+            ProviderRegistry::new(vec![make_provider("up", &up), make_provider("down", &down)]);
+        assert!(registry.check_reachable().await.is_ok());
+
+        let registry = ProviderRegistry::new(vec![make_provider("down", &down)]);
+        assert!(registry.check_reachable().await.is_err());
+
+        assert!(ProviderRegistry::new(vec![]).check_reachable().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn check_reachable_skips_tripped_providers() {
+        let up = spawn_rpc_stub(200, HEALTHY_BODY).await;
+        let registry = ProviderRegistry::new(vec![make_provider("up", &up)]);
+        for _ in 0..CIRCUIT_BREAKER_THRESHOLD {
+            registry.report_failure(&up).await;
+        }
+        assert!(registry.check_reachable().await.is_err());
     }
 
     #[tokio::test]
