@@ -65,3 +65,11 @@ export declare function exportReport(
   format?: 'pdf' | 'csv' | 'both',
   metadata?: ExportReportMetadata
 ): { pdf?: jsPDF; csv?: string };
+
+/** JSON, Markdown or SARIF export of the versioned analysis report (#1583). */
+export declare function exportAnalysisReport(
+  result: InvocationResult,
+  format: import('./reportFormats').ReportFormat,
+  metadata?: import('./reportFormats').AnalysisReportMetadata,
+  findings?: Array<Record<string, unknown>>
+): { content: string; filename: string };

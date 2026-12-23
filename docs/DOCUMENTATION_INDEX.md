@@ -10,6 +10,7 @@
   - Validation rules and security considerations
   - Bridge implementation guide
   - ~45 min read
+- **[ANALYSIS_REPORT_SCHEMA.md](ANALYSIS_REPORT_SCHEMA.md)** - JSON / Markdown / SARIF analysis report export schema
 
 ### EmergencyGuard Documentation
 

@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/router';
+import { useTheme } from 'next-themes';
 import { CornerDownLeft, Search, X } from 'lucide-react';
 
 import {
@@ -12,7 +13,15 @@ import {
   moveHighlight,
 } from '../lib/searchCommands';
 import type { SearchCommand } from '../lib/searchCommands';
+import {
+  availableActions,
+  buildPaletteResults,
+  dispatchCommand,
+  loadRecentCommandIds,
+  recordRecentCommand,
+} from '../lib/commandActions';
 import { MOCK_CONTRACT_FUNCTIONS } from '../lib/sorobantypes';
+import { useOptionalNetwork, type NetworkId } from '../context/NetworkContext';
 
 /**
  * Custom event fired when a non-navigation command is picked, so pages can
@@ -20,24 +29,49 @@ import { MOCK_CONTRACT_FUNCTIONS } from '../lib/sorobantypes';
  */
 export const SEARCH_COMMAND_EVENT = 'soroscope:search-command';
 
+function browserStorage(): Storage | null {
+  try {
+    return typeof window !== 'undefined' ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * App-wide quick search overlay.
+ * App-wide command palette: navigation, contract functions and actions
+ * (#1587).
  *
  * Mounted once in `_app`, so Cmd+K / Ctrl+K works on every page without moving
- * the mouse to the header.
+ * the mouse to the header. With an empty query, recently used commands are
+ * listed first; they persist across reloads.
  */
 export function GlobalSearchModal() {
   const router = useRouter();
+  const network = useOptionalNetwork();
+  const { resolvedTheme, setTheme } = useTheme();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [highlight, setHighlight] = useState(0);
+  const [recentIds, setRecentIds] = useState<string[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const commands = useMemo(
-    () => buildCommandRegistry({ functions: MOCK_CONTRACT_FUNCTIONS }),
-    [],
+    () =>
+      buildCommandRegistry({
+        functions: MOCK_CONTRACT_FUNCTIONS,
+        extra: availableActions(router?.pathname),
+      }),
+    [router?.pathname],
   );
-  const results = useMemo(() => filterCommands(commands, query), [commands, query]);
+  const results = useMemo(
+    () => (query.trim() === '' ? buildPaletteResults(commands, query, recentIds) : filterCommands(commands, query)),
+    [commands, query, recentIds],
+  );
+
+  // Load the persisted recent commands each time the palette opens.
+  useEffect(() => {
+    if (open) setRecentIds(loadRecentCommandIds(browserStorage()));
+  }, [open]);
 
   const close = useCallback(() => {
     setOpen(false);
@@ -49,21 +83,21 @@ export function GlobalSearchModal() {
     (command: SearchCommand | undefined) => {
       if (!command) return;
       close();
+      setRecentIds(recordRecentCommand(browserStorage(), command.id));
 
-      if (command.href) {
-        void router.push(command.href);
-        return;
-      }
-
-      if (command.action && typeof window !== 'undefined') {
-        window.dispatchEvent(
-          new CustomEvent(SEARCH_COMMAND_EVENT, {
-            detail: { action: command.action, payload: command.payload },
-          }),
-        );
-      }
+      dispatchCommand(command, {
+        navigate: (href) => void router.push(href),
+        switchNetwork: network ? (id) => network.setNetworkId(id as NetworkId) : undefined,
+        toggleTheme: () => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark'),
+        // Page-level actions (select a function, upload WASM, re-run the last
+        // simulation) are handled by the page that owns that state.
+        emit: (action, payload) => {
+          if (typeof window === 'undefined') return;
+          window.dispatchEvent(new CustomEvent(SEARCH_COMMAND_EVENT, { detail: { action, payload } }));
+        },
+      });
     },
-    [close, router],
+    [close, network, resolvedTheme, router, setTheme],
   );
 
   // Global shortcut listener — intentionally on window so it fires regardless
@@ -151,7 +185,9 @@ export function GlobalSearchModal() {
             aria-expanded="true"
             aria-controls="global-search-results"
             aria-autocomplete="list"
-            placeholder="Search pages, functions and settings..."
+            aria-label="Search commands"
+            aria-activedescendant={results[highlight] ? `global-search-option-${results[highlight].id}` : undefined}
+            placeholder="Search pages, functions and actions..."
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleInputKeyDown}
@@ -175,9 +211,15 @@ export function GlobalSearchModal() {
           )}
 
           {results.map((command, index) => (
-            <li key={command.id} role="option" aria-selected={index === highlight}>
+            <li
+              key={`${command.group}-${command.id}`}
+              id={`global-search-option-${command.id}`}
+              role="option"
+              aria-selected={index === highlight}
+            >
               <button
                 type="button"
+                tabIndex={-1}
                 onMouseEnter={() => setHighlight(index)}
                 onClick={() => runCommand(command)}
                 className={`flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors ${

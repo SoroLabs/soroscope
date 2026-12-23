@@ -7,6 +7,12 @@
 
 import { jsPDF } from 'jspdf';
 import type { InvocationResult, ResourceCost, ResourceReport } from './sorobantypes';
+import {
+  buildAnalysisReport,
+  renderReport,
+  type AnalysisReportMetadata,
+  type ReportFormat,
+} from './reportFormats';
 
 export interface ExportReportMetadata {
   contractId?: string;
@@ -656,4 +662,25 @@ export function exportTransactionsToCsv(rows: TransactionHistoryRow[], filename?
   }
 
   return output;
+}
+
+/**
+ * Exports the analysis report in a machine-readable format (JSON, Markdown or
+ * SARIF, #1583) and triggers a download. All three share the versioned schema
+ * documented in docs/ANALYSIS_REPORT_SCHEMA.md.
+ *
+ * @returns the generated content and filename
+ */
+export function exportAnalysisReport(
+  result: InvocationResult,
+  format: ReportFormat,
+  metadata?: AnalysisReportMetadata,
+  findings?: Array<Record<string, unknown>>
+): { content: string; filename: string } {
+  const report = buildAnalysisReport(result, metadata, findings);
+  const { content, filename, mimeType } = renderReport(report, format);
+  if (typeof window !== 'undefined') {
+    downloadBlob(new Blob([content], { type: `${mimeType};charset=utf-8` }), filename);
+  }
+  return { content, filename };
 }

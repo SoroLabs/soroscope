@@ -6,6 +6,7 @@
  */
 
 const { jsPDF } = require('jspdf');
+const { buildAnalysisReport, renderReport } = require('./reportFormats.js');
 const { calculateMetricDelta } = require('./export/gasDelta');
 
 /**
@@ -623,6 +624,19 @@ function exportReport(result, format, metadata) {
   return output;
 }
 
+/**
+ * Exports the analysis report as JSON, Markdown or SARIF (#1583) and triggers
+ * a download; returns the generated content and filename.
+ */
+function exportAnalysisReport(result, format, metadata, findings) {
+  const report = buildAnalysisReport(result, metadata, findings);
+  const { content, filename, mimeType } = renderReport(report, format);
+  if (typeof window !== 'undefined') {
+    downloadBlob(new Blob([content], { type: `${mimeType};charset=utf-8` }), filename);
+  }
+  return { content, filename };
+}
+
 module.exports = {
   generateReportSignature,
   extractGasBreakdownRows,
@@ -632,4 +646,5 @@ module.exports = {
   exportReportToPdf,
   exportReportToCsv,
   exportReport,
+  exportAnalysisReport,
 };
