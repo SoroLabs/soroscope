@@ -475,6 +475,7 @@ export function ResultViewer({ result, contractId, baselineResults = [] }: Resul
           <CallGraphVisualizer
             callGraph={result.callGraph}
             mermaidDefinition={result.callGraphMermaid}
+            graphKey={result.id}
           />
         </Suspense>
       )}

@@ -1,7 +1,7 @@
 import Head from "next/head";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/router";
-import React, { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Code, FileCode, ChevronDown, ChevronRight } from "lucide-react";
 
 import { HeaderNav, type NavTab } from "../components/HeaderNav";
@@ -16,6 +16,7 @@ import { ContractInteraction } from "../components/ContractInteraction";
 import { GasGolfingSuggestionsTable } from "../components/GasGolfingSuggestionsTable";
 import { GasUsageChart } from "../components/GasUsageChart";
 import { ResourceHeatmap } from "../components/ResourceHeatmap";
+import { CallSelectionProvider } from "../context/CallSelectionContext";
 import ResultViewerSkeleton from "../components/ResultViewerSkeleton";
 import { FeeEstimationPreview } from "../components/FeeEstimationPreview";
 import { SyntaxHighlighter } from "../components/SyntaxHighlighter";
@@ -29,7 +30,6 @@ import { LiquidityPoolAnalytics } from "../components/LiquidityPoolAnalytics";
 import { StakingCalculator } from "../components/StakingCalculator";
 import { TransactionConfetti } from "../components/TransactionConfetti";
 import { TransactionHistoryTable } from "../components/TransactionHistoryTable";
-import { WasmDisassemblyViewer } from "../components/WasmDisassemblyViewer";
 import { WalletModal } from "../components/WalletModal";
 import { ErrorBoundary } from "../components/ErrorBoundary";
 import { ToastStack, type ToastItem } from "../components/Toast";
@@ -39,6 +39,14 @@ import { clearLatestAnalysis, loadLatestAnalysis, saveLatestAnalysis } from "../
 import { cacheAnalysis } from "../lib/offlineStorage";
 import { CachedResults } from "../components/CachedResults";
 import { ApiError, analyzeService, apiUrl } from "../lib/api";
+import { OFFLINE_SIMULATION_KIND, offlineRequestQueue, simulationQueueManager } from "../lib/requestQueue";
+
+/** A contract simulation made while offline, replayed on reconnect (#1576). */
+interface QueuedSimulation {
+  contractId: string;
+  functionName: string;
+  inputs: Record<string, unknown>;
+}
 import { createUserFriendlyMessage, extractErrorDetails, formatError } from "../lib/errorHandling";
 import { normalizeGasGolfingSuggestions, type GasGolfingSuggestion } from "../lib/gasGolfingSort";
 import { ResourceHeatmapSkeleton } from "../components/ResourceHeatmapSkeleton";
@@ -223,7 +231,93 @@ export default function Home() {
     return () => window.removeEventListener(SEARCH_COMMAND_EVENT, handleCommand);
   }, []);
 
+  const buildSuccessResult = (
+    report: Awaited<ReturnType<typeof analyzeService.analyze>>,
+    functionName: string,
+    inputs: Record<string, any>,
+  ): InvocationResult => ({
+    id: Math.random().toString(36).slice(2),
+    functionName,
+    inputs,
+    result: generateMockResult(functionName, inputs),
+    analysisReport: report,
+    resourceCost: report,
+    stateSnapshot: report.state_snapshot,
+    // Structured graph shared by the call graph and heatmap views (#1582).
+    callGraph: report.call_graph ?? undefined,
+    callGraphMermaid: report.call_graph_mermaid ?? undefined,
+    simulationId: report.simulation_id ?? undefined,
+    timestamp: Date.now(),
+    success: true,
+  });
+
+  // Replays a simulation queued while offline (#1576). Network failures throw
+  // so the queue retries with backoff; an API rejection (4xx) is final and is
+  // recorded like any failed run instead of retrying forever.
+  const replayQueuedSimulation = useRef<(sim: QueuedSimulation) => Promise<void>>(async () => {});
+  replayQueuedSimulation.current = async (sim: QueuedSimulation) => {
+    try {
+      const report = await simulationQueueManager.enqueue(() =>
+        analyzeService.analyze({ contract_id: sim.contractId, function_name: sim.functionName }),
+      );
+      const result = buildSuccessResult(report, sim.functionName, sim.inputs as Record<string, any>);
+      setCurrentResult(result);
+      addToHistory(result);
+      saveLatestAnalysis(result);
+      cacheAnalysis(result);
+      setToastNotifications((current) =>
+        enqueueToast(current, {
+          id: `${Date.now()}-${Math.random()}`,
+          message: `Queued simulation of ${sim.functionName} completed.`,
+          type: "success",
+        }),
+      );
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.status >= 500) throw error;
+      const errorResult: InvocationResult = {
+        id: Math.random().toString(36).substring(7),
+        functionName: sim.functionName,
+        inputs: sim.inputs as Record<string, any>,
+        error: formatError(error).message || "Analysis failed",
+        errorType: (error.body as { error?: string } | null)?.error || "ANALYSIS_ERROR",
+        timestamp: Date.now(),
+        success: false,
+      };
+      addToHistory(errorResult);
+    }
+  };
+
+  useEffect(
+    () =>
+      offlineRequestQueue.registerHandler<QueuedSimulation>(OFFLINE_SIMULATION_KIND, (sim) =>
+        replayQueuedSimulation.current(sim),
+      ),
+    [],
+  );
+
   const handleSimulate = async (inputs: Record<string, any>, customWasmData?: string) => {
+    const activeWasmData = customWasmData ?? wasmData;
+
+    // Offline: queue contract simulations instead of failing (#1576). WASM
+    // uploads are too large to persist, so those still report the error.
+    if (!activeWasmData && typeof navigator !== "undefined" && navigator.onLine === false) {
+      const { duplicate } = offlineRequestQueue.enqueue(OFFLINE_SIMULATION_KIND, {
+        contractId,
+        functionName: selectedFunction.name,
+        inputs: inputs ?? {},
+      } satisfies QueuedSimulation);
+      setToastNotifications((current) =>
+        enqueueToast(current, {
+          id: `${Date.now()}-${Math.random()}`,
+          message: duplicate
+            ? "This simulation is already queued and will run when you're back online."
+            : "You're offline. The simulation was queued and will run when you reconnect.",
+          type: "info",
+        }),
+      );
+      return;
+    }
+
     setLoading(true);
     let errorType: string | undefined;
 
@@ -239,7 +333,6 @@ export default function Home() {
     }
 
     try {
-      const activeWasmData = customWasmData ?? wasmData;
       const report = activeWasmData
         ? await analyzeService.analyzeWasm({
             wasm_bytes: activeWasmData,
@@ -251,19 +344,7 @@ export default function Home() {
             function_name: selectedFunction.name,
           });
 
-      const result: InvocationResult = {
-        id: Math.random().toString(36).slice(2),
-        functionName: selectedFunction.name,
-        inputs,
-        result: generateMockResult(selectedFunction.name, inputs),
-        analysisReport: report,
-        resourceCost: report,
-        stateSnapshot: report.state_snapshot,
-        callGraphMermaid: report.call_graph_mermaid ?? undefined,
-        simulationId: report.simulation_id ?? undefined,
-        timestamp: Date.now(),
-        success: true,
-      };
+      const result = buildSuccessResult(report, selectedFunction.name, inputs);
 
       setCurrentResult(result);
       addToHistory(result);
@@ -397,7 +478,9 @@ export default function Home() {
   }, [tab, selectedFunction.name, contractId]);
 
   return (
-    <>
+    // Shares the selected call across the call graph and heatmap; mounted
+    // above the tabs so switching views keeps the selection (#1582).
+    <CallSelectionProvider graphKey={currentResult?.id ?? null}>
       <Head>
         <title>{pageTitle}</title>
         <meta name="description" content={seoDescription} />
@@ -571,6 +654,8 @@ export default function Home() {
                               cost_stroops: analysisReport.cost_stroops,
                               state_snapshot: currentResult.stateSnapshot,
                             }}
+                            callGraph={currentResult.callGraph}
+                            graphKey={currentResult.id}
                           />
                         </Suspense>
                       </div>
@@ -673,7 +758,7 @@ export default function Home() {
         toasts={toastNotifications}
         onClose={(id) => setToastNotifications((current) => dismissToast(current, id))}
       />
-    </>
+    </CallSelectionProvider>
   );
 }
 

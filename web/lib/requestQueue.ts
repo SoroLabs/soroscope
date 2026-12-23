@@ -3,7 +3,18 @@
  *
  * Prevents hitting Soroban RPC rate limits by queuing incoming simulation requests
  * and pacing execution to a configurable rate (default: max 2 requests per second).
+ *
+ * Also exposes the persistent offline queue (#1576): requests made while
+ * offline are stored (bounded, deduplicated) and replayed with backoff when
+ * the browser reconnects. See `offlineQueue.js`.
  */
+import { OfflineRequestQueue } from './offlineQueue';
+
+export { OfflineRequestQueue } from './offlineQueue';
+export type { OfflineQueueStatus, OfflineQueueEntry } from './offlineQueue';
+
+/** Kind used for queued contract simulations. */
+export const OFFLINE_SIMULATION_KIND = 'simulate';
 
 export interface RequestQueueOptions {
   /** Maximum number of requests allowed per second. Defaults to 2. */
@@ -158,6 +169,12 @@ export class RequestQueueManager {
  * Singleton instance of Simulation Queue Manager configured for 2 requests per second limit.
  */
 export const simulationQueueManager = new RequestQueueManager({ maxRequestsPerSecond: 2 });
+
+/**
+ * Singleton persistent offline queue. Replays go through the simulation rate
+ * limiter so a burst of queued requests can't trip RPC rate limits.
+ */
+export const offlineRequestQueue = new OfflineRequestQueue();
 
 /**
  * Higher-order function to wrap an async call with the rate-limiting simulation queue manager.
