@@ -383,3 +383,39 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod simulation_fuzz_tests {
+    use proptest::prelude::*;
+
+    const MAX_FUZZ_BYTES: usize = 4096;
+
+    fn bounded_bytes() -> impl Strategy<Value = Vec<u8>> {
+        prop::collection::vec(any::<u8>(), 0..=MAX_FUZZ_BYTES)
+    }
+
+    fn bounded_args() -> impl Strategy<Value = Vec<String>> {
+        prop::collection::vec(prop::string::string_regex("[ -~]{0,128}").unwrap(), 0..=32)
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(512))]
+
+        #[test]
+        fn engine_byte_decoding_never_panics(raw in bounded_bytes()) {
+            let outcome = std::panic::catch_unwind(|| {
+                // Replace with crate's actual decoding/simulation entrypoint.
+                let _ = crate::fuzz_simulation::decode_and_validate_simulation_input(&raw);
+            });
+            prop_assert!(outcome.is_ok(), "engine panicked on {} bytes", raw.len());
+        }
+
+        #[test]
+        fn engine_arg_decoding_never_panics(args in bounded_args()) {
+            let outcome = std::panic::catch_unwind(|| {
+                let _ = crate::fuzz_simulation::parse_simulation_args(&args);
+            });
+            prop_assert!(outcome.is_ok(), "arg decoder panicked on {:?}", args);
+        }
+    }
+}
