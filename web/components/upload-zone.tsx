@@ -300,7 +300,7 @@ export function UploadZone({
         await response.json();
         setUploadState('success');
         if (typeof window !== 'undefined' && (window as { triggerConfetti?: () => void }).triggerConfetti) {
-          (window as { triggerConfetti: () => void }).triggerConfetti();
+          (window as unknown as { triggerConfetti: () => void }).triggerConfetti();
         }
         onFileReady?.(file);
         return true;
@@ -425,11 +425,22 @@ export function UploadZone({
     return null;
   }, []);
 
-  const onDragEnter = useCallback(() => {
-    if (uploadState !== 'scanning' && uploadState !== 'submitting') {
-      setUploadState('hover');
-    }
-  }, [uploadState]);
+  const onDragEnter = useCallback(
+    (event: React.DragEvent) => {
+      // Firefox may leave DataTransfer.items empty during `dragover` and only
+      // populate it when the user drops. Fall back to `files` for drag feedback.
+      const transferItems = event.dataTransfer?.items;
+      const hasFiles =
+        (transferItems && transferItems.length > 0 &&
+          Array.from(transferItems).some((item) => item.kind === 'file')) ||
+        (event.dataTransfer?.files?.length ?? 0) > 0;
+      if (!hasFiles) return;
+      if (uploadState !== 'scanning' && uploadState !== 'submitting') {
+        setUploadState('hover');
+      }
+    },
+    [uploadState],
+  );
 
   const onDragLeave = useCallback(() => {
     if (uploadState === 'hover') {
@@ -660,16 +671,5 @@ export function UploadZone({
         }
       `}</style>
     </div>
-    
   );
 }
--    const hasFiles = Array.from(event.dataTransfer.items).some(
--      (item) => item.kind === "file",
--    );
-+    // Firefox may leave DataTransfer.items empty during `dragover` and only
-+    // populate it when the user drops. Fall back to `files` for drag feedback.
-+    const transferItems = event.dataTransfer.items;
-+    const hasFiles =
-+      (transferItems?.length > 0 &&
-+        Array.from(transferItems).some((item) => item.kind === "file")) ||
-+      event.dataTransfer.files.length > 0;

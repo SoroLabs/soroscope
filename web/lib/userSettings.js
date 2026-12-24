@@ -9,6 +9,12 @@
 
 const SETTINGS_STORAGE_KEY = 'soroscope-user-settings';
 
+/**
+ * Schema version of the stored payload. Stored as `{ version, data }`.
+ * v1 was the original unversioned flat object; v2 wraps it in an envelope.
+ */
+const SETTINGS_SCHEMA_VERSION = 2;
+
 /** Empty string means "fall back to the built-in endpoint for the network". */
 const DEFAULT_SETTINGS = {
   rpcUrl: '',
@@ -94,7 +100,41 @@ function validateSettings(raw) {
   const indexer = validateEndpointUrl(input.indexerUrl);
   if (!indexer.valid) errors.indexerUrl = indexer.error;
 
+  const timeout = input.requestTimeoutMs;
+  const timeoutNum = typeof timeout === 'number' ? timeout : Number(timeout);
+  // Omitted entirely means "use the default"; present but empty/NaN is an error.
+  if (timeout === undefined) {
+    // ok
+  } else if (timeout === null || timeout === '' || !Number.isFinite(timeoutNum)) {
+    errors.requestTimeoutMs = 'Request timeout is required';
+  } else if (timeoutNum < MIN_TIMEOUT_MS || timeoutNum > MAX_TIMEOUT_MS) {
+    errors.requestTimeoutMs = `Request timeout must be between ${MIN_TIMEOUT_MS} and ${MAX_TIMEOUT_MS} ms`;
+  }
+
   return { valid: Object.keys(errors).length === 0, errors };
+}
+
+function isPlainObject(value) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Upgrade any stored payload to the current schema. Accepts the legacy flat
+ * object (v1), the `{ version, data }` envelope, or junk; always returns a
+ * complete, valid settings object.
+ */
+function migrateSettings(raw) {
+  if (!isPlainObject(raw)) return { ...DEFAULT_SETTINGS };
+  const isEnvelope = typeof raw.version === 'number' && isPlainObject(raw.data);
+  // v1 -> v2: the flat object becomes the envelope's data unchanged.
+  const data = isEnvelope ? raw.data : raw;
+  return normalizeSettings(data);
+}
+
+function storedVersion(raw) {
+  return isPlainObject(raw) && typeof raw.version === 'number' && isPlainObject(raw.data)
+    ? raw.version
+    : 1;
 }
 
 function resolveStorage(storage) {
@@ -111,13 +151,25 @@ function loadSettings(storage) {
   const store = resolveStorage(storage);
   if (!store) return { ...DEFAULT_SETTINGS };
 
+  let parsed;
   try {
     const raw = store.getItem(SETTINGS_STORAGE_KEY);
     if (!raw) return { ...DEFAULT_SETTINGS };
-    return normalizeSettings(JSON.parse(raw));
+    parsed = JSON.parse(raw);
   } catch {
+    // Unparseable value: drop it so it can't keep failing on every load.
+    try {
+      store.removeItem(SETTINGS_STORAGE_KEY);
+    } catch {
+      /* ignore */
+    }
     return { ...DEFAULT_SETTINGS };
   }
+
+  const settings = migrateSettings(parsed);
+  // Persist older schemas in the current shape so the next read is a no-op.
+  if (storedVersion(parsed) < SETTINGS_SCHEMA_VERSION) saveSettings(settings, store);
+  return settings;
 }
 
 /** Persist settings, returning the normalized object that was written. */
@@ -127,7 +179,10 @@ function saveSettings(settings, storage) {
   if (!store) return normalized;
 
   try {
-    store.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(normalized));
+    store.setItem(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify({ version: SETTINGS_SCHEMA_VERSION, data: normalized }),
+    );
   } catch (error) {
     console.warn('Failed to persist SoroScope settings:', error);
   }
@@ -156,12 +211,14 @@ function resolveEndpoint(customUrl, fallbackUrl) {
 
 module.exports = {
   SETTINGS_STORAGE_KEY,
+  SETTINGS_SCHEMA_VERSION,
   DEFAULT_SETTINGS,
   MIN_TIMEOUT_MS,
   MAX_TIMEOUT_MS,
   validateEndpointUrl,
   validateSettings,
   normalizeSettings,
+  migrateSettings,
   loadSettings,
   saveSettings,
   clearSettings,

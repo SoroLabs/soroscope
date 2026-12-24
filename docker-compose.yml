@@ -54,3 +54,33 @@ services:
       core-server:
         condition: service_healthy
     restart: always
+
+
+services:
+  soroscope-core:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: soroscope/core:local
+    user: "10001:10001"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    ports:
+      - "8080:8080"
+    environment:
+      RUST_LOG: info
+      SOROSCOPE_BIND_ADDR: 0.0.0.0:8080
+      STRICT_API_VERSIONING: "false"
+      SOROSCOPE_ADMIN_TOKEN: ${SOROSCOPE_ADMIN_TOKEN:?set SOROSCOPE_ADMIN_TOKEN}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
