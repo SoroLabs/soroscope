@@ -1077,3 +1077,115 @@ mod tests {
         assert_eq!(lookup_api_tier(&api_keys, "unknown_key"), None);
     }
 }
+
+use axum::{
+    extract::{FromRequestParts, State},
+    http::{request::Parts, StatusCode},
+    response::{IntoResponse, Response},
+    Json,
+};
+use serde::{Deserialize, Serialize};
+use subtle::ConstantTimeEq;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    Viewer,
+    Operator,
+    Admin,
+}
+
+#[derive(Debug, Clone)]
+pub struct AuthPrincipal {
+    pub subject: String,
+    pub role: Role,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AuthErrorBody {
+    pub error: &'static str,
+    pub code: &'static str,
+}
+
+pub enum AuthRejection {
+    Unauthorized,
+    Forbidden,
+}
+
+impl IntoResponse for AuthRejection {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Unauthorized => (
+                StatusCode::UNAUTHORIZED,
+                Json(AuthErrorBody {
+                    error: "missing or invalid credentials",
+                    code: "AUTH_UNAUTHORIZED",
+                }),
+            )
+                .into_response(),
+            Self::Forbidden => (
+                StatusCode::FORBIDDEN,
+                Json(AuthErrorBody {
+                    error: "admin role required for control operation",
+                    code: "AUTH_FORBIDDEN",
+                }),
+            )
+                .into_response(),
+        }
+    }
+}
+
+pub fn verify_admin_token(provided: &str, expected: &str) -> bool {
+    let a = provided.as_bytes();
+    let b = expected.as_bytes();
+    if a.len() != b.len() || a.is_empty() {
+        return false;
+    }
+    a.ct_eq(b).into()
+}
+
+pub struct RequireAdmin(pub AuthPrincipal);
+
+impl<S> FromRequestParts<S> for RequireAdmin
+where
+    S: HasAdminAuthConfig + Send + Sync,
+{
+    type Rejection = AuthRejection;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let header = parts
+            .headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "));
+
+        let Some(token) = header else {
+            return Err(AuthRejection::Unauthorized);
+        };
+
+        let cfg = state.admin_auth_config();
+        if !verify_admin_token(token, &cfg.admin_bearer_token) {
+            return Err(AuthRejection::Unauthorized);
+        }
+
+        let principal = AuthPrincipal {
+            subject: cfg.admin_subject.clone(),
+            role: Role::Admin,
+        };
+
+        if principal.role != Role::Admin {
+            return Err(AuthRejection::Forbidden);
+        }
+
+        Ok(RequireAdmin(principal))
+    }
+}
+
+pub struct AdminAuthConfig {
+    pub admin_subject: String,
+    pub admin_bearer_token: String,
+}
+
+pub trait HasAdminAuthConfig {
+    fn admin_auth_config(&self) -> &AdminAuthConfig;
+}
