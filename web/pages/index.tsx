@@ -38,7 +38,7 @@ import { useNetwork } from "../context/NetworkContext";
 import { clearLatestAnalysis, loadLatestAnalysis, saveLatestAnalysis } from "../lib/analysisStorage";
 import { cacheAnalysis } from "../lib/offlineStorage";
 import { CachedResults } from "../components/CachedResults";
-import { ApiError, analyzeService, apiUrl } from "../lib/api";
+import { ApiError, analyzeService, apiUrl, getNetworkApiBaseUrl } from "../lib/api";
 import { OFFLINE_SIMULATION_KIND, offlineRequestQueue, simulationQueueManager } from "../lib/requestQueue";
 
 /** A contract simulation made while offline, replayed on reconnect (#1576). */
@@ -345,6 +345,7 @@ export default function Home() {
         : await analyzeService.analyze({
             contract_id: contractId,
             function_name: selectedFunction.name,
+            args: Object.values(inputs).map((value) => String(value)),
           });
 
       const result = buildSuccessResult(report, selectedFunction.name, inputs);
@@ -694,6 +695,9 @@ export default function Home() {
                 selectedFunction={selectedFunction}
                 loading={loading}
                 onSubmit={(inputs) => handleSimulate(inputs)}
+                contractId={contractId}
+                baseUrl={getNetworkApiBaseUrl(network.id)}
+                wasmBytes={wasmData}
               />
             </div>
 

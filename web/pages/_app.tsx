@@ -14,7 +14,7 @@ import { ToastHost } from "../components/Toast";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/router";
 import { DebugPanel } from "../components/DebugPanel";
-import { useEffect } from "react";
+import { initObservability } from "../lib/observability";
 
 const inter = Inter({
   subsets: ["latin"],
@@ -81,6 +81,11 @@ export default function App({ Component, pageProps }: AppProps) {
           console.warn("Service worker registration failed:", error);
         });
     }
+  }, []);
+
+  // Opt-in web vitals + client error reporting (issue #1602).
+  useEffect(() => {
+    return initObservability({ env: process.env as Record<string, string | undefined> });
   }, []);
 
   return (

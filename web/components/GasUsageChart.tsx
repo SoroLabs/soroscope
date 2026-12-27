@@ -262,11 +262,15 @@ export const GasUsageChart: React.FC<GasUsageChartProps> = ({
       : '';
 
   return (
-    <div className="bg-[var(--bg-card)] border border-[var(--border-default)] rounded-lg p-6 font-mono text-slate-900 dark:text-[#c9d1d9]">
+    <div
+      role="region"
+      aria-label="Gas usage versus testnet averages"
+      className="bg-[var(--bg-card)] border border-[var(--border-default)] rounded-lg p-6 font-mono text-slate-900 dark:text-[#c9d1d9]"
+    >
       <div className="border-b-2 border-[var(--border-default)] pb-3 mb-4 flex flex-wrap justify-between items-end gap-3">
         <div className="flex items-center gap-2">
           <BarChart3 size={18} className="text-slate-500 dark:text-[#8b949e]" />
-          <h2 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-[#c9d1d9] uppercase tracking-wider">
+          <h2 id="gas-usage-chart-title" className="text-xl sm:text-2xl font-black text-slate-900 dark:text-[#c9d1d9] uppercase tracking-wider">
             {pinnedBaseline ? 'Gas Usage vs Baseline' : 'Gas Usage vs Testnet Avg'}
           </h2>
         </div>
@@ -364,21 +368,21 @@ export const GasUsageChart: React.FC<GasUsageChartProps> = ({
       )}
 
       {/* Legend */}
-      <div className="flex flex-wrap gap-6 mb-6 text-xs">
+      <div className="flex flex-wrap gap-6 mb-6 text-xs" aria-label="Chart legend">
         <div className="flex items-center gap-2">
-          <div className="w-3 h-3 rounded-sm bg-sky-600 dark:bg-[#00d9ff]" />
+          <div aria-hidden="true" className="w-3 h-3 rounded-sm bg-sky-600 dark:bg-[#00d9ff]" />
           <span className="text-slate-800 dark:text-[#c9d1d9]">Simulated</span>
         </div>
         {pinnedBaseline && (
           <div className="flex items-center gap-2">
-            <div className="w-3 h-3 rounded-sm bg-amber-500 dark:bg-amber-400" />
+            <div aria-hidden="true" className="w-3 h-3 rounded-sm bg-amber-500 dark:bg-amber-400" />
             <span className="text-amber-800 dark:text-amber-300">
               Baseline ({pinnedBaseline.label})
             </span>
           </div>
         )}
         <div className="flex items-center gap-2">
-          <div className="w-3 h-3 rounded-sm bg-slate-400 dark:bg-[#8b949e]" />
+          <div aria-hidden="true" className="w-3 h-3 rounded-sm bg-slate-400 dark:bg-[#8b949e]" />
           <span className="text-slate-600 dark:text-[#8b949e]">Testnet Avg</span>
         </div>
       </div>
@@ -392,7 +396,11 @@ export const GasUsageChart: React.FC<GasUsageChartProps> = ({
           const baselinePct = baselineVal !== null ? (baselineVal / maxValue) * 100 : 0;
 
           return (
-            <div key={metric.key}>
+            <div
+              key={metric.key}
+              role="group"
+              aria-label={`${metric.label}: simulated ${formatCompact(metric.simulated)} ${metric.unit}, testnet average ${formatCompact(metric.average)} ${metric.unit}`}
+            >
               {/* Label Row */}
               <div className="flex flex-wrap justify-between items-center gap-2 mb-1">
                 <div className="flex items-center gap-2 text-slate-900 dark:text-[#c9d1d9]">
@@ -421,7 +429,7 @@ export const GasUsageChart: React.FC<GasUsageChartProps> = ({
               </div>
 
               {/* Simulated bar */}
-              <div className="h-3 w-full bg-[var(--bg-elevated)] rounded-sm overflow-hidden border border-[var(--border-default)] mb-0.5">
+              <div aria-hidden="true" className="h-3 w-full bg-[var(--bg-elevated)] rounded-sm overflow-hidden border border-[var(--border-default)] mb-0.5">
                 <div
                   className="h-full rounded-sm transition-all duration-500 ease-out bg-sky-600 dark:bg-[#00d9ff] opacity-90"
                   style={{ width: `${Math.min(simulatedPct, 100)}%` }}
@@ -439,7 +447,7 @@ export const GasUsageChart: React.FC<GasUsageChartProps> = ({
               )}
 
               {/* Testnet average bar */}
-              <div className="h-2 w-full bg-[var(--bg-elevated)] rounded-sm overflow-hidden border border-[var(--border-default)]">
+              <div aria-hidden="true" className="h-2 w-full bg-[var(--bg-elevated)] rounded-sm overflow-hidden border border-[var(--border-default)]">
                 <div
                   className="h-full rounded-sm transition-all duration-500 ease-out bg-slate-400 dark:bg-[#8b949e] opacity-65"
                   style={{ width: `${Math.min(averagePct, 100)}%` }}
@@ -452,9 +460,32 @@ export const GasUsageChart: React.FC<GasUsageChartProps> = ({
         })}
       </div>
 
+      {/* Screen-reader table fallback for the bar chart */}
+      <table className="sr-only">
+        <caption>Gas usage vs testnet averages</caption>
+        <thead>
+          <tr>
+            <th scope="col">Metric</th>
+            <th scope="col">Simulated</th>
+            <th scope="col">Testnet average</th>
+            <th scope="col">Unit</th>
+          </tr>
+        </thead>
+        <tbody>
+          {metrics.map((metric) => (
+            <tr key={metric.key}>
+              <th scope="row">{metric.label}</th>
+              <td>{metric.simulated}</td>
+              <td>{metric.average}</td>
+              <td>{metric.unit}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+
       {/* Cost Summary */}
       {cost_stroops !== undefined && (
-        <div className="mt-6 pt-4 border-t-[4px] border-[var(--border-default)]">
+        <div className="mt-6 pt-4 border-t-[4px] border-[var(--border-default)]" role="group" aria-label={`Total simulated cost: ${formatStroops(cost_stroops)} (${formatCompact(cost_stroops)} stroops)`}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-slate-900 dark:text-[#c9d1d9]">
               <DollarSign size={16} className="text-sky-700 dark:text-[#00d9ff]" />

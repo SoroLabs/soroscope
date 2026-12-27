@@ -3,6 +3,13 @@ const { execSync } = require("child_process");
 const pkg = require("./package.json");
 const isProd = process.env.NODE_ENV === "production";
 
+// Fail clearly at build/start when public env vars are missing or malformed (#1600).
+const { validatePublicEnv, formatEnvErrors } = require("./lib/env");
+const envValidation = validatePublicEnv(process.env);
+if (!envValidation.ok) {
+  throw new Error(formatEnvErrors(envValidation.errors));
+}
+
 /**
  * Build metadata exposed to the client bundle (shown in the diagnostics
  * footer). CI sets GITHUB_SHA; local builds fall back to git; other build
