@@ -6,6 +6,7 @@ import {
   normalizeGasGolfingSuggestions,
   sortGasGolfingSuggestions,
 } from '../lib/gasGolfingSort';
+import { SafeMarkdown } from './SafeMarkdown';
 import type {
   GasGolfingSortKey,
   GasGolfingSuggestion,
@@ -222,9 +223,10 @@ export function GasGolfingSuggestionsTable({
                   <td className="px-4 py-3">
                     <div className="font-medium text-[var(--text-primary)]">{s.title}</div>
                     {s.description ? (
-                      <div className="mt-0.5 text-xs text-[var(--text-secondary)]">
-                        {s.description}
-                      </div>
+                      <SafeMarkdown
+                        content={s.description}
+                        className="mt-0.5 text-xs text-[var(--text-secondary)]"
+                      />
                     ) : null}
                   </td>
                   <td className="px-4 py-3">{severityChip(String(s.severity))}</td>
@@ -306,9 +308,11 @@ export function GasGolfingSuggestionsTable({
               </button>
             </div>
             {preview.description ? (
-              <p id="gas-golfing-preview-desc" className="mt-3 text-xs text-[var(--text-secondary)]">
-                {preview.description}
-              </p>
+              <SafeMarkdown
+                id="gas-golfing-preview-desc"
+                content={preview.description}
+                className="mt-3 text-xs text-[var(--text-secondary)]"
+              />
             ) : null}
             <pre className="mt-3 max-h-64 overflow-auto rounded border border-[var(--border-default)] bg-[var(--bg-card)] p-3 text-xs text-[var(--text-primary)]">
               <code>{preview.recommendation ?? 'No recommended fix provided.'}</code>
