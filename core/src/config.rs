@@ -846,3 +846,46 @@ mod tests {
         );
     }
 }
+
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SurfaceSecurityConfig {
+    /// Disabled by default until schema/auth hardening is explicitly opted into.
+    #[serde(default)]
+    pub graphql_enabled: bool,
+    /// Disabled by default until proto/auth hardening is explicitly opted into.
+    #[serde(default)]
+    pub grpc_enabled: bool,
+    /// Maximum GraphQL AST nesting depth when enabled.
+    #[serde(default = "default_graphql_max_depth")]
+    pub graphql_max_depth: usize,
+    /// Maximum GraphQL / gRPC request body size in bytes (default: 256 KiB).
+    #[serde(default = "default_max_body_bytes")]
+    pub max_body_bytes: usize,
+    /// Per-minute request budget per caller/IP before returning 429 / RESOURCE_EXHAUSTED.
+    #[serde(default = "default_rate_limit_per_min")]
+    pub rate_limit_per_min: u32,
+}
+
+impl Default for SurfaceSecurityConfig {
+    fn default() -> Self {
+        Self {
+            graphql_enabled: false,
+            grpc_enabled: false,
+            graphql_max_depth: default_graphql_max_depth(),
+            max_body_bytes: default_max_body_bytes(),
+            rate_limit_per_min: default_rate_limit_per_min(),
+        }
+    }
+}
+
+const fn default_graphql_max_depth() -> usize {
+    8
+}
+const fn default_max_body_bytes() -> usize {
+    256 * 1024
+}
+const fn default_rate_limit_per_min() -> u32 {
+    60
+}

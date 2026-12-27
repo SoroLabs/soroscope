@@ -4,8 +4,8 @@ import type { Page, Request } from '@playwright/test';
 export const MINIMAL_WASM = Buffer.from('0061736d01000000', 'hex');
 
 /** A realistic `/analyze` response with non-zero CPU and RAM usage. */
-export function mockReport(overrides: Partial<Record<string, unknown>> = {}) {
-  return {
+export function mockReport(overrides: Partial<Record<string, unknown>> = {}): Record<string, unknown> {
+  const report: Record<string, unknown> = {
     cpu_instructions: 1_234_567,
     ram_bytes: 456_789,
     ledger_read_bytes: 2_048,
@@ -26,6 +26,7 @@ export function mockReport(overrides: Partial<Record<string, unknown>> = {}) {
     protocol_version: 22,
     ...overrides,
   };
+  return report;
 }
 
 export interface MockBackend {

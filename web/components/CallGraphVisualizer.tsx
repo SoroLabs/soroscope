@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useMemo } from 'react';
 import ReactFlow, {
   Background,
   Controls,
@@ -24,6 +24,8 @@ import {
   type CallGraphInput,
   type CallNodeData,
 } from '../lib/callGraphLayout';
+import { directionForKey } from '../lib/callSelection';
+import { useCallSelection } from '../context/CallSelectionContext';
 
 interface CallGraphVisualizerProps {
   /** Structured call graph from the `/analyze` response. */
@@ -34,6 +36,11 @@ interface CallGraphVisualizerProps {
    * supplied; the graph itself is rendered from `callGraph`.
    */
   mermaidDefinition?: string;
+  /**
+   * Identifies the simulation this graph belongs to. When it changes the
+   * selection is dropped; remounting with the same key keeps it (#1582).
+   */
+  graphKey?: string | null;
 }
 
 /** Human-readable description of each gas band, used in the legend. */
@@ -90,18 +97,47 @@ const NODE_TYPES = { callNode: CallNode };
 export function CallGraphVisualizer({
   callGraph,
   mermaidDefinition,
+  graphKey = null,
 }: CallGraphVisualizerProps) {
   const { nodes, edges } = useMemo(() => buildFlowElements(callGraph), [callGraph]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  // Selection is shared with ResourceHeatmap through CallSelectionProvider
+  // when one is mounted, and keyed by structural path rather than node id.
+  const { selectedPath, dispatch } = useCallSelection(graphKey);
 
-  // Drop a stale selection when a new simulation replaces the graph.
-  useEffect(() => {
-    setSelectedId(null);
-  }, [callGraph]);
+  const paths = useMemo(() => nodes.map((node) => node.data.path), [nodes]);
+  const selectedId = useMemo(
+    () => nodes.find((node) => node.data.path === selectedPath)?.id ?? null,
+    [nodes, selectedPath],
+  );
+  const setSelectedId = useCallback(
+    (id: string | null) => {
+      const path = id ? nodes.find((node) => node.id === id)?.data.path ?? null : null;
+      dispatch({ type: 'select', path });
+    },
+    [nodes, dispatch],
+  );
 
-  const handleNodeClick = useCallback<NodeMouseHandler>((_event, node) => {
-    setSelectedId((current) => (current === node.id ? null : node.id));
-  }, []);
+  const handleNodeClick = useCallback<NodeMouseHandler>(
+    (_event, node) => {
+      dispatch({ type: 'toggle', path: (node.data as CallNodeData).path });
+    },
+    [dispatch],
+  );
+
+  // Keyboard navigation: arrows walk the call tree, Home/End jump, Escape clears.
+  const handleKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLDivElement>) => {
+      if (event.key === 'Escape') {
+        dispatch({ type: 'clear' });
+        return;
+      }
+      const direction = directionForKey(event.key);
+      if (!direction) return;
+      event.preventDefault();
+      dispatch({ type: 'move', direction, paths });
+    },
+    [dispatch, paths],
+  );
 
   const selectedStack = useMemo(
     () => (selectedId ? callStackFor(nodes, edges, selectedId) : []),
@@ -158,8 +194,12 @@ export function CallGraphVisualizer({
       </div>
 
       <div
-        className="overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-elevated)]"
+        className="overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-elevated)] focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60"
         style={{ height: 380 }}
+        tabIndex={0}
+        role="group"
+        aria-label="Call graph. Use arrow keys to move between calls, Escape to clear the selection."
+        onKeyDown={handleKeyDown}
       >
         <ReactFlow
           nodes={flowNodes as Node<CallNodeData>[]}
@@ -183,6 +223,10 @@ export function CallGraphVisualizer({
           />
         </ReactFlow>
       </div>
+
+      <p className="sr-only" aria-live="polite">
+        {selected ? `Selected ${selected.data.functionName || 'unnamed call'} at depth ${selected.data.depth}` : ''}
+      </p>
 
       {/* Call stack inspector */}
       {selected ? (

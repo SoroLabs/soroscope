@@ -12,7 +12,7 @@ use thiserror::Error;
 
 /// A single whitelist entry: a known-good contract and the SHA-256 hash of
 /// its deployed WASM bytecode (lowercase hex).
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct ContractRegisterEntry {
     pub contract_id: String,
     pub wasm_hash: String,
@@ -64,6 +64,61 @@ impl ContractRegister {
     pub fn len(&self) -> usize {
         self.entries.len()
     }
+
+    /// Return a deterministically ordered, paginated, and optionally filtered
+    /// slice of `(contract_id, wasm_hash)` entries.
+    pub fn list_filtered(
+        &self,
+        query: Option<&str>,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> RegistryPage {
+        const MAX_LIMIT: usize = 100;
+        let effective_limit = limit.clamp(1, MAX_LIMIT);
+        let needle = query.map(|q| q.trim().to_lowercase()).filter(|q| !q.is_empty());
+
+        let mut sorted: Vec<ContractRegisterEntry> = self
+            .entries
+            .iter()
+            .filter(|(id, hash)| match &needle {
+                Some(q) => id.to_lowercase().contains(q) || hash.contains(q),
+                None => true,
+            })
+            .map(|(id, hash)| ContractRegisterEntry {
+                contract_id: id.clone(),
+                wasm_hash: hash.clone(),
+            })
+            .collect();
+        sorted.sort_by(|a, b| a.contract_id.cmp(&b.contract_id));
+
+        let total = sorted.len();
+        let start = cursor
+            .and_then(|c| sorted.iter().position(|e| e.contract_id.as_str() > c))
+            .unwrap_or(0);
+
+        let mut items: Vec<ContractRegisterEntry> =
+            sorted.into_iter().skip(start).take(effective_limit + 1).collect();
+        let next_cursor = if items.len() > effective_limit {
+            items.pop();
+            items.last().map(|e| e.contract_id.clone())
+        } else {
+            None
+        };
+
+        RegistryPage {
+            items,
+            next_cursor,
+            total,
+        }
+    }
+}
+
+/// Paginated response for contract registry listing.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct RegistryPage {
+    pub items: Vec<ContractRegisterEntry>,
+    pub next_cursor: Option<String>,
+    pub total: usize,
 }
 
 #[derive(Debug, Error)]

@@ -349,10 +349,17 @@ export default function SettingsPage() {
                 min={1000}
                 max={120000}
                 step={500}
-                value={settings.requestTimeoutMs}
-                onChange={(e) => update('requestTimeoutMs', Number(e.target.value))}
+                value={Number.isFinite(settings.requestTimeoutMs) ? settings.requestTimeoutMs : ''}
+                onChange={(e) => update('requestTimeoutMs', e.target.value === '' ? NaN : Number(e.target.value))}
+                aria-invalid={Boolean(errors.requestTimeoutMs)}
+                aria-describedby={errors.requestTimeoutMs ? 'requestTimeoutMs-error' : undefined}
                 className="mt-3 w-40 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-cyan-500/50"
               />
+              {errors.requestTimeoutMs && (
+                <p id="requestTimeoutMs-error" role="alert" className="mt-2 text-xs text-red-400">
+                  {errors.requestTimeoutMs}
+                </p>
+              )}
             </div>
           </div>
 

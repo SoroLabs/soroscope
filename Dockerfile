@@ -64,3 +64,54 @@ ENV RUST_LOG=info \
     PORT=8080
 
 ENTRYPOINT ["soroscope-core"]
+
+# syntax=docker/dockerfile:1.7
+
+FROM rust:1.83-bookworm AS builder
+WORKDIR /app
+
+# Install build dependencies required by OpenSSL/native crates if present.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends pkg-config libssl-dev ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# Pre-build dependency layer for faster, more repeatable builds.
+COPY Cargo.toml Cargo.lock ./
+COPY core/Cargo.toml ./core/Cargo.toml
+RUN mkdir -p core/src \
+    && printf 'fn main() {}\n' > core/src/main.rs \
+    && cargo build --release --locked -p soroscope-core \
+    && rm -rf core/src
+
+# Build actual application binary.
+COPY core/src ./core/src
+ENV SOURCE_DATE_EPOCH=0
+RUN touch core/src/main.rs \
+    && cargo build --release --locked -p soroscope-core \
+    && strip --strip-unneeded /app/target/release/soroscope-core
+
+FROM debian:bookworm-slim AS runtime
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 10001 soroscope \
+    && useradd --uid 10001 --gid 10001 --shell /usr/sbin/nologin --create-home soroscope
+
+WORKDIR /app
+
+COPY --from=builder --chown=soroscope:soroscope /app/target/release/soroscope-core /usr/local/bin/soroscope-core
+RUN chmod 0755 /usr/local/bin/soroscope-core
+
+ENV RUST_LOG=info \
+    SOROSCOPE_BIND_ADDR=0.0.0.0:8080 \
+    STRICT_API_VERSIONING=true
+
+EXPOSE 8080
+
+USER 10001:10001
+
+HEALTHCHECK --interval=15s --timeout=3s --start-period=10s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:8080/healthz || exit 1
+
+ENTRYPOINT ["/usr/local/bin/soroscope-core"]

@@ -2,6 +2,7 @@ import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react'
 import { Cpu, Database, Zap, Activity, Info, Sliders, Flame, AlertTriangle, MemoryStick } from 'lucide-react';
 import { cn } from '../lib/utils';
 import type { CallGraph, CallNode } from '../lib/sorobantypes';
+import { useCallSelection } from '../context/CallSelectionContext';
 
 // ── Soroban Budget Limits ────────────────────────────────────────────────────
 
@@ -30,6 +31,8 @@ interface CpuHotspotCell {
   cpuInstructions: number;
   /** Call-graph depth; 0 = entry point */
   depth: number;
+  /** Structural call-tree path shared with CallGraphVisualizer (#1582); absent for estimated cells. */
+  path?: string;
 }
 
 // ── RAM allocation types ──────────────────────────────────────────────────────
@@ -82,6 +85,8 @@ interface ResourceHeatmapProps {
   };
   /** Live call graph from the /analyze response. When present, cells reflect real call structure. */
   callGraph?: CallGraph | null;
+  /** Identifies the simulation; a new key drops the shared selection (#1582). */
+  graphKey?: string | null;
 }
 
 // ── CPU hotspot data builders ─────────────────────────────────────────────────
@@ -107,7 +112,7 @@ function cellsFromCallGraph(root: CallNode, totalCpu: number): CpuHotspotCell[] 
   const DEPTH_BUDGET = [40, 30, 20, 10];
   let counter = 0;
 
-  function traverse(node: CallNode, depth: number, levelShare: number) {
+  function traverse(node: CallNode, depth: number, levelShare: number, path: string) {
     const budget = DEPTH_BUDGET[Math.min(depth, DEPTH_BUDGET.length - 1)];
     const cpuShare = (budget * levelShare) / 100;
     const displayName = node.function.length > 14
@@ -122,15 +127,16 @@ function cellsFromCallGraph(root: CallNode, totalCpu: number): CpuHotspotCell[] 
       cpuShare,
       cpuInstructions: Math.round((cpuShare / 100) * totalCpu),
       depth,
+      path,
     });
 
     if (node.children.length > 0) {
       const sharePerChild = 100 / node.children.length;
-      node.children.forEach(child => traverse(child, depth + 1, sharePerChild));
+      node.children.forEach((child, i) => traverse(child, depth + 1, sharePerChild, `${path}.${i}`));
     }
   }
 
-  traverse(root, 0, 100);
+  traverse(root, 0, 100, '0');
 
   // Normalise so shares sum to 100
   const total = cells.reduce((s, c) => s + c.cpuShare, 0);
@@ -333,7 +339,7 @@ export function toCssOffset(offset: number, dpr: number): number {
 
 // ── Component ─────────────────────────────────────────────────────────────────
 
-export function ResourceHeatmap({ resourceCost, callGraph }: ResourceHeatmapProps) {
+export function ResourceHeatmap({ resourceCost, callGraph, graphKey = null }: ResourceHeatmapProps) {
   type Tab = 'gauges' | 'ram' | 'hotspot' | 'footprint';
   const [activeTab, setActiveTab] = useState<Tab>('gauges');
   const [hoveredCellId, setHoveredCellId] = useState<string | null>(null);
@@ -391,6 +397,11 @@ export function ResourceHeatmap({ resourceCost, callGraph }: ResourceHeatmapProp
     if (callGraph?.root) return cellsFromCallGraph(callGraph.root, cpuInstructions);
     return defaultHotspotCells(cpuInstructions);
   }, [callGraph, cpuInstructions]);
+
+  // Selection shared with CallGraphVisualizer (#1582).
+  const { selectedPath, dispatch: dispatchSelection } = useCallSelection(graphKey);
+  const selectedCell = hotspotCells.find(c => c.path !== undefined && c.path === selectedPath) ?? null;
+  const selectionOutsideTop = selectedPath !== null && selectedCell === null && Boolean(callGraph?.root);
 
   const hoveredCell  = hotspotCells.find(c => c.id === hoveredCellId) ?? null;
   const isLiveData   = Boolean(callGraph?.root);
@@ -937,18 +948,27 @@ export function ResourceHeatmap({ resourceCost, callGraph }: ResourceHeatmapProp
                   {hotspotCells.map((cell, rank) => {
                     const clr = hotspotColors(cell.cpuShare);
                     const isHovered = hoveredCellId === cell.id;
+                    const isSelected = selectedCell?.id === cell.id;
                     const catStyle = CATEGORY_STYLE[cell.category];
 
                     return (
                       <button
                         key={cell.id}
+                        type="button"
+                        data-call-path={cell.path}
+                        aria-pressed={cell.path !== undefined ? isSelected : undefined}
+                        onClick={() => {
+                          if (cell.path !== undefined) dispatchSelection({ type: 'toggle', path: cell.path });
+                        }}
                         onMouseEnter={() => setHoveredCellId(cell.id)}
                         onMouseLeave={() => setHoveredCellId(null)}
                         className={cn(
                           'group relative flex flex-col justify-between rounded-lg border p-2.5 text-left',
                           'transition-all duration-300 cursor-crosshair',
                           clr.bg, clr.border,
-                          isHovered ? 'scale-[1.06] z-20 ring-2 ring-white/20 shadow-lg' : 'hover:scale-[1.02]',
+                          isSelected
+                            ? 'scale-[1.06] z-20 ring-2 ring-cyan-400 shadow-lg'
+                            : isHovered ? 'scale-[1.06] z-20 ring-2 ring-white/20 shadow-lg' : 'hover:scale-[1.02]',
                         )}
                         style={{ minHeight: '84px' }}
                       >
@@ -990,6 +1010,12 @@ export function ResourceHeatmap({ resourceCost, callGraph }: ResourceHeatmapProp
                     );
                   })}
                 </div>
+
+                {selectionOutsideTop && (
+                  <p className="mt-2 text-[10px] font-mono text-slate-400" role="status">
+                    The call selected in the call graph is outside the top {hotspotCells.length} hotspots.
+                  </p>
+                )}
 
                 {/* HiDPI-aware canvas heatmap */}
                 <div className="mt-4">

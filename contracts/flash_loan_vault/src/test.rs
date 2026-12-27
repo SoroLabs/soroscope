@@ -1017,15 +1017,15 @@ fn test_eip3156_flash_fee_ceiling_rounding() {
 
     // Default fee is 5 bps (0.05%).
     // For 1 stroop: (1 * 5 + 9999) / 10000 = 10004 / 10000 = 1.
-    let fee_1 = s.vault_client.flash_fee(&s.token_id, &1);
+    let fee_1 = s.vault_client.flash_fee(&s.token, &1);
     assert_eq!(fee_1, 1);
 
     // For 10_000: (10_000 * 5 + 9999) / 10000 = 59999 / 10000 = 5.
-    let fee_10k = s.vault_client.flash_fee(&s.token_id, &10_000);
+    let fee_10k = s.vault_client.flash_fee(&s.token, &10_000);
     assert_eq!(fee_10k, 5);
 
     // For 2_000: (2000 * 5 + 9999) / 10000 = 19999 / 10000 = 1.
-    let fee_2k = s.vault_client.flash_fee(&s.token_id, &2_000);
+    let fee_2k = s.vault_client.flash_fee(&s.token, &2_000);
     assert_eq!(fee_2k, 1);
 }
 
@@ -1043,7 +1043,7 @@ fn test_eip3156_max_flash_loan_available_and_paused() {
     fund_vault(&s, 50_000);
 
     // When active and token matches:
-    assert_eq!(s.vault_client.max_flash_loan(&s.token_id), 50_000);
+    assert_eq!(s.vault_client.max_flash_loan(&s.token), 50_000);
 
     // When token does not match:
     let unsupported_token = Address::generate(&s.e);
@@ -1051,11 +1051,11 @@ fn test_eip3156_max_flash_loan_available_and_paused() {
 
     // When borrow paused:
     s.vault_client.pause_borrow();
-    assert_eq!(s.vault_client.max_flash_loan(&s.token_id), 0);
+    assert_eq!(s.vault_client.max_flash_loan(&s.token), 0);
 
     // Resumed:
     s.vault_client.resume_borrow();
-    assert_eq!(s.vault_client.max_flash_loan(&s.token_id), 50_000);
+    assert_eq!(s.vault_client.max_flash_loan(&s.token), 50_000);
 }
 
 #[test]
@@ -1078,5 +1078,159 @@ fn test_fee_exempt_address_pays_zero_fee() {
     let fee = s.vault_client.flash_loan(&liquidator, &receiver_id, &10_000);
     assert_eq!(fee, 0);
     assert_eq!(s.vault_client.get_accumulated_fees(), 0);
+}
+
+// ── Repayment, limits, empty vault, and balance invariants (Issue #1620) ─────
+
+#[test]
+fn test_empty_vault_rejects_flash_loan_and_borrow() {
+    let s = setup();
+    assert_eq!(s.vault_client.get_available(), 0);
+    assert_eq!(s.vault_client.max_flash_loan(&s.token), 0);
+
+    let receiver_id = s.e.register(good::GoodReceiver, ());
+    let receiver_client = good::GoodReceiverClient::new(&s.e, &receiver_id);
+    receiver_client.set_vault(&s.vault_id);
+    let initiator = Address::generate(&s.e);
+
+    assert_eq!(
+        s.vault_client.try_flash_loan(&initiator, &receiver_id, &1),
+        Err(Ok(Error::InsufficientVaultBalance))
+    );
+    assert_eq!(
+        s.vault_client.try_borrow(&receiver_id, &1),
+        Err(Ok(Error::InsufficientVaultBalance))
+    );
+    assert_eq!(s.vault_client.get_available(), 0);
+    assert_eq!(s.vault_client.get_total_deposited(), 0);
+    assert_eq!(s.vault_client.get_accumulated_fees(), 0);
+}
+
+#[test]
+fn test_max_loan_limit_and_exceeds_limit_reverts() {
+    let s = setup();
+    fund_vault(&s, 25_000);
+    s.vault_client.set_flash_fee_bps(&100); // 1%
+
+    let max_loan = s.vault_client.max_flash_loan(&s.token);
+    assert_eq!(max_loan, 25_000);
+
+    let receiver_id = s.e.register(good::GoodReceiver, ());
+    let receiver_client = good::GoodReceiverClient::new(&s.e, &receiver_id);
+    receiver_client.set_vault(&s.vault_id);
+    let initiator = Address::generate(&s.e);
+
+    // Borrowing 1 stroop above max_loan must fail without altering vault state.
+    assert_eq!(
+        s.vault_client
+            .try_flash_loan(&initiator, &receiver_id, &(max_loan + 1)),
+        Err(Ok(Error::InsufficientVaultBalance))
+    );
+    assert_eq!(s.vault_client.get_available(), 25_000);
+    assert_eq!(s.vault_client.get_accumulated_fees(), 0);
+
+    // Borrowing exact max_loan succeeds with exact fee.
+    let expected_fee = s.vault_client.flash_fee(&s.token, &max_loan);
+    assert_eq!(expected_fee, 250);
+    s.token_admin.mint(&receiver_id, &expected_fee);
+
+    let fee = s
+        .vault_client
+        .flash_loan(&initiator, &receiver_id, &max_loan);
+    assert_eq!(fee, expected_fee);
+    assert_eq!(s.vault_client.get_available(), 25_250);
+    assert_eq!(s.vault_client.get_accumulated_fees(), 250);
+}
+
+#[test]
+fn test_failed_repayment_reverts_state_and_preserves_vault_invariant() {
+    let s = setup();
+    fund_vault(&s, 15_000);
+    s.vault_client.set_flash_fee_bps(&50);
+
+    let bad_receiver = s.e.register(BadReceiver, ());
+    let partial_receiver = s.e.register(partial::PartialReceiver, ());
+    partial::PartialReceiverClient::new(&s.e, &partial_receiver).set_vault(&s.vault_id);
+    let initiator = Address::generate(&s.e);
+
+    // Unrepaid flash_loan cannot drain vault or corrupt fee accounting.
+    assert_eq!(
+        s.vault_client
+            .try_flash_loan(&initiator, &bad_receiver, &10_000),
+        Err(Ok(Error::LoanNotRepaid))
+    );
+    assert_eq!(s.vault_client.get_available(), 15_000);
+    assert_eq!(s.vault_client.get_total_deposited(), 15_000);
+    assert_eq!(s.vault_client.get_accumulated_fees(), 0);
+    assert_eq!(s.token_client.balance(&bad_receiver), 0);
+
+    // Partial repayment (principal without fee) also fails and preserves state.
+    assert_eq!(
+        s.vault_client
+            .try_flash_loan(&initiator, &partial_receiver, &10_000),
+        Err(Ok(Error::LoanNotRepaid))
+    );
+    assert_eq!(s.vault_client.get_available(), 15_000);
+    assert_eq!(s.vault_client.get_total_deposited(), 15_000);
+    assert_eq!(s.vault_client.get_accumulated_fees(), 0);
+}
+
+#[test]
+fn test_vault_balance_and_fee_accounting_invariants_across_operations() {
+    let s = setup();
+    fund_vault(&s, 40_000);
+    s.vault_client.set_flash_fee_bps(&25); // 0.25%
+
+    let good_receiver = s.e.register(good::GoodReceiver, ());
+    good::GoodReceiverClient::new(&s.e, &good_receiver).set_vault(&s.vault_id);
+    let bad_receiver = s.e.register(BadReceiver, ());
+    let initiator = Address::generate(&s.e);
+
+    let assert_invariants = |s: &TestSetup| {
+        let balance = s.token_client.balance(&s.vault_id);
+        let deposited = s.vault_client.get_total_deposited();
+        let fees = s.vault_client.get_accumulated_fees();
+        assert_eq!(s.vault_client.get_available(), balance);
+        assert!(balance >= deposited + fees);
+    };
+
+    assert_invariants(&s);
+
+    // 1. Successful flash loan with fee.
+    let fee1 = s.vault_client.flash_fee(&s.token, &12_000);
+    s.token_admin.mint(&good_receiver, &fee1);
+    assert_eq!(
+        s.vault_client.flash_loan(&initiator, &good_receiver, &12_000),
+        fee1
+    );
+    assert_invariants(&s);
+
+    // 2. Failed loan attempt must leave invariants intact.
+    assert_eq!(
+        s.vault_client
+            .try_flash_loan(&initiator, &bad_receiver, &20_000),
+        Err(Ok(Error::LoanNotRepaid))
+    );
+    assert_invariants(&s);
+
+    // 3. Successful borrow() with fee.
+    let fee2 = s.vault_client.flash_fee(&s.token, &8_000);
+    s.token_admin.mint(&good_receiver, &fee2);
+    assert_eq!(s.vault_client.borrow(&good_receiver, &8_000), fee2);
+    assert_eq!(s.vault_client.get_accumulated_fees(), fee1 + fee2);
+    assert_invariants(&s);
+
+    // 4. Admin withdraws part of deposited principal; fees remain untouched.
+    s.vault_client.withdraw(&s.admin, &10_000);
+    assert_eq!(s.vault_client.get_total_deposited(), 30_000);
+    assert_eq!(s.vault_client.get_accumulated_fees(), fee1 + fee2);
+    assert_invariants(&s);
+
+    // 5. Admin collects fees; vault balance matches remaining principal.
+    let collected = s.vault_client.collect_fees();
+    assert_eq!(collected, fee1 + fee2);
+    assert_eq!(s.vault_client.get_accumulated_fees(), 0);
+    assert_eq!(s.vault_client.get_available(), 30_000);
+    assert_invariants(&s);
 }
 

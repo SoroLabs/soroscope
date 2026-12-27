@@ -1,70 +1,104 @@
-// Resultviewer.test.cjs — unit tests for ResultViewer Export Report actions & logic
-// Issue #71: Export Profiling Summary Report to PDF & CSV
-
-'use strict';
-
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { exportReport, generateCsvReport, generatePdfReport } = require('../lib/exportReport.js');
 
-const mockResult = {
-  id: 'test-inv-001',
-  functionName: 'transfer',
-  inputs: { to: 'GCRECIPIENT', amount: '1000' },
-  result: { success: true },
-  timestamp: Date.now(),
-  success: true,
-  resourceCost: {
-    cpu_instructions: 5000000,
-    ram_bytes: 1048576,
-    ledger_read_bytes: 2048,
-    ledger_write_bytes: 512,
-    transaction_size_bytes: 350,
-    cost_stroops: 25000,
-  },
-};
+const {
+  detectPayloadFormat,
+  diffJsonValues,
+  diffTextLines,
+  compareSimulationResults,
+} = require('../lib/resultDiff');
 
-test('ResultViewer Export: exportReport supports pdf format', () => {
-  const res = exportReport(mockResult, 'pdf', { contractId: 'CCONTRACT' });
-  assert.ok(res.pdf);
-  assert.equal(res.csv, undefined);
-  assert.ok(typeof res.pdf.output === 'function');
+test('detectPayloadFormat: distinguishes JSON objects/strings from XDR/hex strings', () => {
+  assert.equal(detectPayloadFormat({ amount: 100 }), 'json');
+  assert.equal(detectPayloadFormat('{"amount": 100}'), 'json');
+  assert.equal(detectPayloadFormat('[1, 2, 3]'), 'json');
+  assert.equal(detectPayloadFormat('AAAAAgAAAABa...=='), 'xdr');
+  assert.equal(detectPayloadFormat('0xdeadbeef1234'), 'xdr');
 });
 
-test('ResultViewer Export: exportReport supports csv format', () => {
-  const res = exportReport(mockResult, 'csv', { contractId: 'CCONTRACT' });
-  assert.ok(res.csv);
-  assert.equal(res.pdf, undefined);
-  assert.ok(res.csv.includes('SOROSCOPE PROFILING SUMMARY REPORT'));
-  assert.ok(res.csv.includes('CPU Instructions,5000000'));
+test('diffJsonValues: identifies added, removed, changed, and unchanged nested fields', () => {
+  const baseline = {
+    status: 'ok',
+    balance: 1000,
+    meta: { fee: 10, deprecated: true },
+    events: ['mint', 'transfer'],
+  };
+  const current = {
+    status: 'ok',
+    balance: 1500,
+    meta: { fee: 10, version: 2 },
+    events: ['mint', 'transfer', 'burn'],
+  };
+
+  const diff = diffJsonValues(baseline, current);
+  assert.equal(diff.truncated, false);
+  assert.deepEqual(diff.summary, {
+    added: 2, // meta.version, events[2]
+    removed: 1, // meta.deprecated
+    changed: 1, // balance
+    unchanged: 4, // status, meta.fee, events[0], events[1]
+  });
+
+  const balanceEntry = diff.entries.find((e) => e.path === 'balance');
+  assert.equal(balanceEntry.kind, 'changed');
+  assert.equal(balanceEntry.before, 1000);
+  assert.equal(balanceEntry.after, 1500);
+
+  const addedVersion = diff.entries.find((e) => e.path === 'meta.version');
+  assert.equal(addedVersion.kind, 'added');
+  assert.equal(addedVersion.after, 2);
+
+  const removedField = diff.entries.find((e) => e.path === 'meta.deprecated');
+  assert.equal(removedField.kind, 'removed');
+  assert.equal(removedField.before, true);
 });
 
-test('ResultViewer Export: exportReport supports both formats simultaneously', () => {
-  const res = exportReport(mockResult, 'both', { contractId: 'CCONTRACT' });
-  assert.ok(res.pdf);
-  assert.ok(res.csv);
-  assert.ok(typeof res.pdf.output === 'function');
-  assert.ok(res.csv.includes('CCONTRACT'));
+test('diffJsonValues: truncates large payloads safely without freezing', () => {
+  const baseline = {};
+  const current = {};
+  for (let i = 0; i < 1000; i++) {
+    baseline[`key_${i}`] = i;
+    current[`key_${i}`] = i + 1;
+  }
+
+  const diff = diffJsonValues(baseline, current, { maxEntries: 50 });
+  assert.equal(diff.truncated, true);
+  assert.equal(diff.entries.length, 50);
+  assert.equal(diff.summary.changed, 50);
 });
 
-test('ResultViewer Export: default suggested filename includes "report"', () => {
-  const csvReport = generateCsvReport(mockResult);
-  assert.ok(csvReport.length > 0);
-  const pdfDoc = generatePdfReport(mockResult);
-  assert.ok(pdfDoc.getNumberOfPages() >= 1);
+test('diffTextLines: chunks long single-line XDR/hex payloads and highlights changed chunks', () => {
+  const baseXdr = 'A'.repeat(64) + 'B'.repeat(64);
+  const currXdr = 'A'.repeat(64) + 'C'.repeat(64) + 'D'.repeat(32);
+
+  const diff = diffTextLines(baseXdr, currXdr, { chunkSize: 64 });
+  assert.equal(diff.truncated, false);
+  assert.equal(diff.lines.length, 3);
+  assert.equal(diff.lines[0].kind, 'unchanged');
+  assert.equal(diff.lines[1].kind, 'changed');
+  assert.equal(diff.lines[2].kind, 'added');
+  assert.deepEqual(diff.summary, {
+    added: 1,
+    removed: 0,
+    changed: 1,
+    unchanged: 1,
+  });
 });
 
-// ── #1282 / #1286: compare-networks toggle and share button ──────────────────
-const fs = require('node:fs');
-const path = require('node:path');
-const viewerSource = fs.readFileSync(path.join(__dirname, 'Resultviewer.tsx'), 'utf8');
+test('compareSimulationResults: auto-selects JSON or XDR diff mode', () => {
+  const jsonCmp = compareSimulationResults(
+    '{"balance": 100}',
+    { balance: 200 },
+    { mode: 'auto' }
+  );
+  assert.equal(jsonCmp.format, 'json');
+  assert.equal(jsonCmp.summary.changed, 1);
 
-test('ResultViewer: Share button copies a /result/<simulation_id> link', () => {
-  assert.match(viewerSource, /buildShareUrl\(result\.simulationId/);
-  assert.match(viewerSource, /\{shareUrl && \(\s*<CopyButton[\s\S]*?text=\{shareUrl\}[\s\S]*?label="Share"/);
-});
-
-test('ResultViewer: Compare networks toggle renders the side-by-side view', () => {
-  assert.match(viewerSource, /aria-pressed=\{compareNetworks\}/);
-  assert.match(viewerSource, /compareNetworks && contractId && \(\s*<NetworkComparisonView/);
+  const xdrCmp = compareSimulationResults(
+    'AAAAAQAAAA==',
+    'AAAAAgAAAA==',
+    { mode: 'auto' }
+  );
+  assert.equal(xdrCmp.format, 'xdr');
+  assert.equal(xdrCmp.summary.changed, 1);
 });

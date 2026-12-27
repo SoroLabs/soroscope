@@ -1,180 +1,174 @@
-// TransactionHistoryTable.test.cjs — unit tests for transaction history table logic
-// Runs with: node --test ./components/TransactionHistoryTable.test.cjs
-
-'use strict';
-
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-function createMockTransaction(overrides = {}) {
+const {
+  DEFAULT_HISTORY_FILTERS,
+  filterHistoryRecords,
+  buildReplayPayload,
+  loadSessionHistoryFilters,
+  saveSessionHistoryFilters,
+  clearSessionHistoryFilters,
+  saveReplayPayload,
+  loadReplayPayload,
+} = require('../lib/historyStorage');
+
+function createMockStorage() {
+  const store = new Map();
   return {
-    hash: overrides.hash ?? 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b',
-    functionName: overrides.functionName ?? 'transfer',
-    status: overrides.status ?? 'success',
-    timestamp: overrides.timestamp ?? Date.now(),
-    contractId: overrides.contractId ?? 'CAEZJVJ4N7P7GRUVD5NG5LYYH23AQHJUKQEUHW54LR5PGQX3V7FXD7Q',
-    fee: overrides.fee ?? '0.00123',
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
   };
 }
 
-// ── Status badge helper (extracted from component logic) ──
+const SAMPLE_RECORDS = [
+  {
+    hash: 'tx-001',
+    contractId: 'CALPHA111111',
+    functionName: 'transfer',
+    status: 'success',
+    timestamp: Date.parse('2026-11-10T10:00:00.000Z'),
+    fee: '0.00120',
+    inputs: { from: 'GALICE', to: 'GBOB', amount: 100 },
+  },
+  {
+    hash: 'tx-002',
+    contractId: 'CBETA222222',
+    functionName: 'mint',
+    status: 'failed',
+    timestamp: Date.parse('2026-11-15T14:30:00.000Z'),
+    fee: '0.00210',
+    error: 'HostError: Error(Contract, #1) Unauthorized',
+    inputs: { to: 'GBOB', amount: 5000 },
+  },
+  {
+    hash: 'tx-003',
+    contractId: 'CALPHA111111',
+    functionName: 'swap',
+    status: 'pending',
+    timestamp: Date.parse('2026-11-20T09:15:00.000Z'),
+    fee: '0.00300',
+    inputs: { tokenIn: 'USDC', tokenOut: 'XLM' },
+  },
+];
 
-function statusBadgeClass(status) {
-  switch (status) {
-    case 'success': return 'border-emerald-500/50 bg-emerald-500/10 text-emerald-200';
-    case 'failed':  return 'border-red-500/50 bg-red-500/10 text-red-200';
-    case 'pending': return 'border-yellow-500/50 bg-yellow-500/10 text-yellow-200';
-    default:        return 'border-slate-500/50 bg-slate-500/10 text-slate-200';
-  }
-}
+test('filterHistoryRecords: filters by status, contract, function, and date range', () => {
+  const byContract = filterHistoryRecords(SAMPLE_RECORDS, {
+    ...DEFAULT_HISTORY_FILTERS,
+    contract: 'alpha',
+  });
+  assert.deepEqual(
+    byContract.map((r) => r.hash),
+    ['tx-001', 'tx-003']
+  );
 
-function statusLabel(status) {
-  switch (status) {
-    case 'success': return 'Success';
-    case 'failed':  return 'Failed';
-    case 'pending': return 'Pending';
-    default:        return status;
-  }
-}
+  const byDateRange = filterHistoryRecords(SAMPLE_RECORDS, {
+    ...DEFAULT_HISTORY_FILTERS,
+    dateFrom: '2026-11-12',
+    dateTo: '2026-11-18',
+  });
+  assert.deepEqual(
+    byDateRange.map((r) => r.hash),
+    ['tx-002']
+  );
 
-// ── Pagination helper (duplicated from lib for isolated testing) ──
+  const combined = filterHistoryRecords(SAMPLE_RECORDS, {
+    ...DEFAULT_HISTORY_FILTERS,
+    status: 'success',
+    contract: 'CALPHA',
+    functionName: 'trans',
+    dateFrom: '2026-11-01',
+    dateTo: '2026-11-15',
+  });
+  assert.deepEqual(
+    combined.map((r) => r.hash),
+    ['tx-001']
+  );
+});
 
-function paginate(items, page, perPage) {
-  const total = items.length;
-  const totalPages = perPage > 0 ? Math.max(1, Math.ceil(total / perPage)) : 1;
-  const clampedPage = Math.max(1, Math.min(page, totalPages));
-  const start = (clampedPage - 1) * perPage;
-  const end = start + perPage;
-  return {
-    items: items.slice(start, end),
-    page: clampedPage,
-    perPage,
-    total,
-    totalPages,
+test('filterHistoryRecords: searches across contract, function, and error text', () => {
+  const byError = filterHistoryRecords(SAMPLE_RECORDS, {
+    ...DEFAULT_HISTORY_FILTERS,
+    searchQuery: 'unauthorized',
+  });
+  assert.deepEqual(
+    byError.map((r) => r.hash),
+    ['tx-002']
+  );
+
+  const byContract = filterHistoryRecords(SAMPLE_RECORDS, {
+    ...DEFAULT_HISTORY_FILTERS,
+    searchQuery: 'cbeta',
+  });
+  assert.deepEqual(
+    byContract.map((r) => r.hash),
+    ['tx-002']
+  );
+
+  const byFunction = filterHistoryRecords(SAMPLE_RECORDS, {
+    ...DEFAULT_HISTORY_FILTERS,
+    searchQuery: 'swap',
+  });
+  assert.deepEqual(
+    byFunction.map((r) => r.hash),
+    ['tx-003']
+  );
+});
+
+test('filterHistoryRecords: scales cleanly with 150+ entries', () => {
+  const largeHistory = Array.from({ length: 150 }, (_, i) => ({
+    hash: `tx-${String(i).padStart(4, '0')}`,
+    contractId: i % 3 === 0 ? 'CCONTRACT_A' : 'CCONTRACT_B',
+    functionName: i % 2 === 0 ? 'transfer' : 'mint',
+    status: i % 5 === 0 ? 'failed' : 'success',
+    timestamp: Date.parse('2026-11-01T00:00:00.000Z') + i * 3600_000,
+    error: i % 5 === 0 ? 'InsufficientBalance' : undefined,
+  }));
+
+  const failedA = filterHistoryRecords(largeHistory, {
+    ...DEFAULT_HISTORY_FILTERS,
+    status: 'failed',
+    contract: 'CCONTRACT_A',
+    searchQuery: 'insufficient',
+  });
+  // Indices divisible by both 3 and 5 => 0, 15, 30, ..., 135 (10 items)
+  assert.equal(failedA.length, 10);
+});
+
+test('buildReplayPayload: restores contractId, functionName, and cloned inputs', () => {
+  const payload = buildReplayPayload(SAMPLE_RECORDS[0]);
+  assert.ok(payload);
+  assert.equal(payload.contractId, 'CALPHA111111');
+  assert.equal(payload.functionName, 'transfer');
+  assert.deepEqual(payload.inputs, { from: 'GALICE', to: 'GBOB', amount: 100 });
+  assert.equal(payload.sourceHash, 'tx-001');
+
+  // Ensure inputs object is cloned so mutating form state doesn't mutate history
+  payload.inputs.amount = 999;
+  assert.equal(SAMPLE_RECORDS[0].inputs.amount, 100);
+});
+
+test('session filter persistence: saves, loads, and clears filters in session storage', () => {
+  const storage = createMockStorage();
+  const filters = {
+    status: 'failed',
+    contract: 'CBETA',
+    functionName: 'mint',
+    dateFrom: '2026-11-01',
+    dateTo: '2026-11-30',
+    searchQuery: 'Unauthorized',
   };
-}
 
-// ── Tests ──
+  assert.equal(saveSessionHistoryFilters(filters, storage), true);
+  assert.deepEqual(loadSessionHistoryFilters(storage), filters);
 
-test('TransactionHistoryTable: status badge returns correct class for success', () => {
-  const cls = statusBadgeClass('success');
-  assert.ok(cls.includes('border-emerald'));
-  assert.ok(cls.includes('text-emerald'));
+  assert.equal(clearSessionHistoryFilters(storage), true);
+  assert.deepEqual(loadSessionHistoryFilters(storage), DEFAULT_HISTORY_FILTERS);
 });
 
-test('TransactionHistoryTable: status badge returns correct class for failed', () => {
-  const cls = statusBadgeClass('failed');
-  assert.ok(cls.includes('border-red'));
-  assert.ok(cls.includes('text-red'));
+test('replay payload persistence: saves and loads replay payload in session storage', () => {
+  const storage = createMockStorage();
+  const payload = buildReplayPayload(SAMPLE_RECORDS[1]);
+  assert.equal(saveReplayPayload(payload, storage), true);
+  assert.deepEqual(loadReplayPayload(storage), payload);
 });
-
-test('TransactionHistoryTable: status badge returns correct class for pending', () => {
-  const cls = statusBadgeClass('pending');
-  assert.ok(cls.includes('border-yellow'));
-  assert.ok(cls.includes('text-yellow'));
-});
-
-test('TransactionHistoryTable: status label returns capitalised text', () => {
-  assert.equal(statusLabel('success'), 'Success');
-  assert.equal(statusLabel('failed'), 'Failed');
-  assert.equal(statusLabel('pending'), 'Pending');
-});
-
-test('TransactionHistoryTable: mock transaction has correct shape', () => {
-  const tx = createMockTransaction();
-  assert.ok(typeof tx.hash === 'string');
-  assert.ok(typeof tx.functionName === 'string');
-  assert.ok(['success', 'failed', 'pending'].includes(tx.status));
-  assert.ok(typeof tx.timestamp === 'number');
-  assert.ok(typeof tx.contractId === 'string');
-});
-
-test('TransactionHistoryTable: mock transaction overrides work', () => {
-  const tx = createMockTransaction({ hash: 'abc123', functionName: 'swap', status: 'failed' });
-  assert.equal(tx.hash, 'abc123');
-  assert.equal(tx.functionName, 'swap');
-  assert.equal(tx.status, 'failed');
-});
-
-test('TransactionHistoryTable: pagination returns 10 items per page by default', () => {
-  const txs = Array.from({ length: 25 }, (_, i) => createMockTransaction({ hash: `tx${i}` }));
-  const page1 = paginate(txs, 1, 10);
-  assert.equal(page1.items.length, 10);
-  assert.equal(page1.total, 25);
-  assert.equal(page1.totalPages, 3);
-});
-
-test('TransactionHistoryTable: pagination page 2 returns items 11-20', () => {
-  const txs = Array.from({ length: 25 }, (_, i) => createMockTransaction({ hash: `tx${i}` }));
-  const page2 = paginate(txs, 2, 10);
-  assert.equal(page2.items.length, 10);
-  assert.equal(page2.items[0].hash, 'tx10');
-});
-
-test('TransactionHistoryTable: pagination last page returns remaining items', () => {
-  const txs = Array.from({ length: 25 }, (_, i) => createMockTransaction({ hash: `tx${i}` }));
-  const page3 = paginate(txs, 3, 10);
-  assert.equal(page3.items.length, 5);
-  assert.equal(page3.items[0].hash, 'tx20');
-});
-
-test('TransactionHistoryTable: StellarExpert URL format for transaction', () => {
-  const tx = createMockTransaction({ hash: 'abc123' });
-  const url = `https://stellar.expert/explorer/testnet/tx/${tx.hash}`;
-  assert.ok(url.includes('abc123'));
-  assert.ok(url.startsWith('https://stellar.expert'));
-});
-
-test('TransactionHistoryTable: empty state shows appropriate message', () => {
-  const txs = [];
-  assert.equal(txs.length, 0);
-  const result = paginate(txs, 1, 10);
-  assert.equal(result.items.length, 0);
-  assert.equal(result.total, 0);
-});
-
-// CSV and JSON format testing helpers mirroring component logic
-function formatCSV(transactions) {
-  if (!transactions.length) return '';
-  const headers = ['Transaction Hash', 'Function', 'Status', 'Timestamp', 'Fee (XLM)'];
-  const escape = (val) => {
-    const clean = String(val).replace(/"/g, '""');
-    return `"${clean}"`;
-  };
-  const rows = transactions.map((tx) => [
-    escape(tx.hash),
-    escape(tx.functionName),
-    escape(tx.status),
-    escape(new Date(tx.timestamp).toISOString()),
-    escape(tx.fee ? `${tx.fee}` : '0'),
-  ]);
-  return [headers.map(h => `"${h}"`).join(','), ...rows.map((row) => row.join(','))].join('\n');
-}
-
-function formatJSON(transactions) {
-  return JSON.stringify(transactions, null, 2);
-}
-
-test('TransactionHistoryTable: formatCSV sanitizes and constructs valid CSV records', () => {
-  const mockTxs = [
-    createMockTransaction({ hash: 'tx"1"', functionName: 'test,func', fee: '0.01' }),
-  ];
-  const csv = formatCSV(mockTxs);
-  assert.ok(csv.includes('"Transaction Hash",_,"Fee (XLM)"'.split('_')[0]));
-  assert.ok(csv.includes('"tx""1"""'));
-  assert.ok(csv.includes('"test,func"'));
-  assert.ok(csv.includes('"0.01"'));
-});
-
-test('TransactionHistoryTable: formatJSON accurately serializes full dataset', () => {
-  const mockTxs = [
-    createMockTransaction({ hash: 'tx1' }),
-    createMockTransaction({ hash: 'tx2' }),
-  ];
-  const jsonStr = formatJSON(mockTxs);
-  const parsed = JSON.parse(jsonStr);
-  assert.strictEqual(parsed.length, 2);
-  assert.strictEqual(parsed[0].hash, 'tx1');
-  assert.strictEqual(parsed[1].hash, 'tx2');
-});
-

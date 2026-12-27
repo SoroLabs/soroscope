@@ -6,6 +6,8 @@
  */
 
 const { jsPDF } = require('jspdf');
+const { buildAnalysisReport, renderReport } = require('./reportFormats.js');
+const { calculateMetricDelta } = require('./export/gasDelta');
 
 /**
  * Computes a deterministic report signature / hash from simulation results and metadata.
@@ -38,8 +40,9 @@ function generateReportSignature(result, metadata) {
 
 /**
  * Normalizes resource breakdown metrics into structured rows.
+ * Optionally computes regression/improvement deltas against a pinned baseline.
  */
-function extractGasBreakdownRows(result) {
+function extractGasBreakdownRows(result, baseline) {
   const rc = Object.assign(
     {},
     result && result.resourceCost,
@@ -51,76 +54,113 @@ function extractGasBreakdownRows(result) {
     (result && result.resourceCost && result.resourceCost.testnet_averages) ||
     (result && result.analysisReport && result.analysisReport.testnet_averages);
 
+  const attachBaseline = (row, currentVal, baselineVal) => {
+    if (baseline && baselineVal != null && currentVal != null) {
+      const delta = calculateMetricDelta(currentVal, baselineVal);
+      row.baselineValue = delta.baseline;
+      row.baselineDeltaAbsolute = delta.formattedAbsolute;
+      row.baselineDeltaPercent = delta.formattedPercent;
+      row.baselineStatus = delta.status;
+    }
+    return row;
+  };
+
   const rows = [
-    {
-      metric: 'CPU Instructions',
-      value: rc.cpu_instructions != null ? rc.cpu_instructions : 0,
-      unit: 'instructions',
-      testnetAverage: averages ? averages.cpu_instructions : undefined,
-      difference:
-        averages && averages.cpu_instructions != null && rc.cpu_instructions != null
-          ? `${rc.cpu_instructions > averages.cpu_instructions ? '+' : ''}${
-              rc.cpu_instructions - averages.cpu_instructions
-            }`
-          : undefined,
-    },
-    {
-      metric: 'RAM (Memory)',
-      value: rc.ram_bytes != null ? rc.ram_bytes : 0,
-      unit: 'bytes',
-      testnetAverage: averages ? averages.ram_bytes : undefined,
-      difference:
-        averages && averages.ram_bytes != null && rc.ram_bytes != null
-          ? `${rc.ram_bytes > averages.ram_bytes ? '+' : ''}${
-              rc.ram_bytes - averages.ram_bytes
-            }`
-          : undefined,
-    },
-    {
-      metric: 'Ledger Read Bytes',
-      value: rc.ledger_read_bytes != null ? rc.ledger_read_bytes : 0,
-      unit: 'bytes',
-      testnetAverage: averages ? averages.ledger_read_bytes : undefined,
-      difference:
-        averages && averages.ledger_read_bytes != null && rc.ledger_read_bytes != null
-          ? `${rc.ledger_read_bytes > averages.ledger_read_bytes ? '+' : ''}${
-              rc.ledger_read_bytes - averages.ledger_read_bytes
-            }`
-          : undefined,
-    },
-    {
-      metric: 'Ledger Write Bytes',
-      value: rc.ledger_write_bytes != null ? rc.ledger_write_bytes : 0,
-      unit: 'bytes',
-      testnetAverage: averages ? averages.ledger_write_bytes : undefined,
-      difference:
-        averages && averages.ledger_write_bytes != null && rc.ledger_write_bytes != null
-          ? `${rc.ledger_write_bytes > averages.ledger_write_bytes ? '+' : ''}${
-              rc.ledger_write_bytes - averages.ledger_write_bytes
-            }`
-          : undefined,
-    },
-    {
-      metric: 'Transaction Size',
-      value: rc.transaction_size_bytes != null ? rc.transaction_size_bytes : 0,
-      unit: 'bytes',
-      testnetAverage: averages ? averages.transaction_size_bytes : undefined,
-      difference:
-        averages && averages.transaction_size_bytes != null && rc.transaction_size_bytes != null
-          ? `${rc.transaction_size_bytes > averages.transaction_size_bytes ? '+' : ''}${
-              rc.transaction_size_bytes - averages.transaction_size_bytes
-            }`
-          : undefined,
-    },
+    attachBaseline(
+      {
+        metric: 'CPU Instructions',
+        value: rc.cpu_instructions != null ? rc.cpu_instructions : 0,
+        unit: 'instructions',
+        testnetAverage: averages ? averages.cpu_instructions : undefined,
+        difference:
+          averages && averages.cpu_instructions != null && rc.cpu_instructions != null
+            ? `${rc.cpu_instructions > averages.cpu_instructions ? '+' : ''}${
+                rc.cpu_instructions - averages.cpu_instructions
+              }`
+            : undefined,
+      },
+      rc.cpu_instructions != null ? rc.cpu_instructions : 0,
+      baseline ? baseline.cpu_instructions : undefined
+    ),
+    attachBaseline(
+      {
+        metric: 'RAM (Memory)',
+        value: rc.ram_bytes != null ? rc.ram_bytes : 0,
+        unit: 'bytes',
+        testnetAverage: averages ? averages.ram_bytes : undefined,
+        difference:
+          averages && averages.ram_bytes != null && rc.ram_bytes != null
+            ? `${rc.ram_bytes > averages.ram_bytes ? '+' : ''}${
+                rc.ram_bytes - averages.ram_bytes
+              }`
+            : undefined,
+      },
+      rc.ram_bytes != null ? rc.ram_bytes : 0,
+      baseline ? baseline.ram_bytes : undefined
+    ),
+    attachBaseline(
+      {
+        metric: 'Ledger Read Bytes',
+        value: rc.ledger_read_bytes != null ? rc.ledger_read_bytes : 0,
+        unit: 'bytes',
+        testnetAverage: averages ? averages.ledger_read_bytes : undefined,
+        difference:
+          averages && averages.ledger_read_bytes != null && rc.ledger_read_bytes != null
+            ? `${rc.ledger_read_bytes > averages.ledger_read_bytes ? '+' : ''}${
+                rc.ledger_read_bytes - averages.ledger_read_bytes
+              }`
+            : undefined,
+      },
+      rc.ledger_read_bytes != null ? rc.ledger_read_bytes : 0,
+      baseline ? baseline.ledger_read_bytes : undefined
+    ),
+    attachBaseline(
+      {
+        metric: 'Ledger Write Bytes',
+        value: rc.ledger_write_bytes != null ? rc.ledger_write_bytes : 0,
+        unit: 'bytes',
+        testnetAverage: averages ? averages.ledger_write_bytes : undefined,
+        difference:
+          averages && averages.ledger_write_bytes != null && rc.ledger_write_bytes != null
+            ? `${rc.ledger_write_bytes > averages.ledger_write_bytes ? '+' : ''}${
+                rc.ledger_write_bytes - averages.ledger_write_bytes
+              }`
+            : undefined,
+      },
+      rc.ledger_write_bytes != null ? rc.ledger_write_bytes : 0,
+      baseline ? baseline.ledger_write_bytes : undefined
+    ),
+    attachBaseline(
+      {
+        metric: 'Transaction Size',
+        value: rc.transaction_size_bytes != null ? rc.transaction_size_bytes : 0,
+        unit: 'bytes',
+        testnetAverage: averages ? averages.transaction_size_bytes : undefined,
+        difference:
+          averages && averages.transaction_size_bytes != null && rc.transaction_size_bytes != null
+            ? `${rc.transaction_size_bytes > averages.transaction_size_bytes ? '+' : ''}${
+                rc.transaction_size_bytes - averages.transaction_size_bytes
+              }`
+            : undefined,
+      },
+      rc.transaction_size_bytes != null ? rc.transaction_size_bytes : 0,
+      baseline ? baseline.transaction_size_bytes : undefined
+    ),
   ];
 
   if (rc.cost_stroops != null) {
     const xlmCost = (rc.cost_stroops / 10_000_000).toFixed(7);
-    rows.push({
-      metric: 'Cost (Stroops)',
-      value: rc.cost_stroops,
-      unit: 'stroops',
-    });
+    rows.push(
+      attachBaseline(
+        {
+          metric: 'Cost (Stroops)',
+          value: rc.cost_stroops,
+          unit: 'stroops',
+        },
+        rc.cost_stroops,
+        baseline ? baseline.cost_stroops : undefined
+      )
+    );
     rows.push({
       metric: 'Estimated Fee (XLM)',
       value: xlmCost,
@@ -176,18 +216,40 @@ function generateCsvReport(result, metadata) {
 
   // Gas Breakdown Data Table
   lines.push('--- GAS & RESOURCE BREAKDOWN RAW DATA ---');
-  lines.push('Metric,Value,Unit,Testnet Average,Difference');
-  const metrics = extractGasBreakdownRows(result);
-  for (const m of metrics) {
+  const baseline = metadata && metadata.baseline ? metadata.baseline : undefined;
+  const metrics = extractGasBreakdownRows(result, baseline);
+  if (baseline) {
     lines.push(
-      [
-        escapeCsv(m.metric),
-        escapeCsv(m.value),
-        escapeCsv(m.unit),
-        escapeCsv(m.testnetAverage != null ? m.testnetAverage : ''),
-        escapeCsv(m.difference != null ? m.difference : ''),
-      ].join(',')
+      'Metric,Value,Unit,Testnet Average,Difference,Baseline,Baseline Delta,Baseline Delta %,Status'
     );
+    for (const m of metrics) {
+      lines.push(
+        [
+          escapeCsv(m.metric),
+          escapeCsv(m.value),
+          escapeCsv(m.unit),
+          escapeCsv(m.testnetAverage != null ? m.testnetAverage : ''),
+          escapeCsv(m.difference != null ? m.difference : ''),
+          escapeCsv(m.baselineValue != null ? m.baselineValue : ''),
+          escapeCsv(m.baselineDeltaAbsolute != null ? m.baselineDeltaAbsolute : ''),
+          escapeCsv(m.baselineDeltaPercent != null ? m.baselineDeltaPercent : ''),
+          escapeCsv(m.baselineStatus != null ? m.baselineStatus : ''),
+        ].join(',')
+      );
+    }
+  } else {
+    lines.push('Metric,Value,Unit,Testnet Average,Difference');
+    for (const m of metrics) {
+      lines.push(
+        [
+          escapeCsv(m.metric),
+          escapeCsv(m.value),
+          escapeCsv(m.unit),
+          escapeCsv(m.testnetAverage != null ? m.testnetAverage : ''),
+          escapeCsv(m.difference != null ? m.difference : ''),
+        ].join(',')
+      );
+    }
   }
   lines.push('');
 
@@ -562,6 +624,19 @@ function exportReport(result, format, metadata) {
   return output;
 }
 
+/**
+ * Exports the analysis report as JSON, Markdown or SARIF (#1583) and triggers
+ * a download; returns the generated content and filename.
+ */
+function exportAnalysisReport(result, format, metadata, findings) {
+  const report = buildAnalysisReport(result, metadata, findings);
+  const { content, filename, mimeType } = renderReport(report, format);
+  if (typeof window !== 'undefined') {
+    downloadBlob(new Blob([content], { type: `${mimeType};charset=utf-8` }), filename);
+  }
+  return { content, filename };
+}
+
 module.exports = {
   generateReportSignature,
   extractGasBreakdownRows,
@@ -571,4 +646,5 @@ module.exports = {
   exportReportToPdf,
   exportReportToCsv,
   exportReport,
+  exportAnalysisReport,
 };

@@ -131,7 +131,9 @@ test('saveSettings: writes under the documented storage key', () => {
   const storage = createStorage();
   saveSettings({ indexerUrl: 'https://api.example.com' }, storage);
   const raw = JSON.parse(storage.getItem(SETTINGS_STORAGE_KEY));
-  assert.equal(raw.indexerUrl, 'https://api.example.com');
+  // Versioned envelope since #1584.
+  assert.equal(raw.version, 2);
+  assert.equal(raw.data.indexerUrl, 'https://api.example.com');
 });
 
 test('clearSettings: removes the stored value and returns defaults', () => {

@@ -1,5 +1,6 @@
 import type { jsPDF } from 'jspdf';
 import type { InvocationResult } from './sorobantypes';
+import type { DeltaStatus, GasBaselineRun } from './export/gasDelta';
 
 export interface ExportReportMetadata {
   contractId?: string;
@@ -10,6 +11,7 @@ export interface ExportReportMetadata {
   wasmHash?: string;
   protocolVersion?: number;
   signerAddress?: string;
+  baseline?: Partial<GasBaselineRun>;
 }
 
 export interface GasMetricRow {
@@ -18,6 +20,10 @@ export interface GasMetricRow {
   unit: string;
   testnetAverage?: number | string;
   difference?: string;
+  baselineValue?: number | string;
+  baselineDeltaAbsolute?: string;
+  baselineDeltaPercent?: string;
+  baselineStatus?: DeltaStatus;
 }
 
 export declare function generateReportSignature(
@@ -26,7 +32,8 @@ export declare function generateReportSignature(
 ): string;
 
 export declare function extractGasBreakdownRows(
-  result: InvocationResult
+  result: InvocationResult,
+  baseline?: Partial<GasBaselineRun>
 ): GasMetricRow[];
 
 export declare function generateCsvReport(
@@ -58,3 +65,11 @@ export declare function exportReport(
   format?: 'pdf' | 'csv' | 'both',
   metadata?: ExportReportMetadata
 ): { pdf?: jsPDF; csv?: string };
+
+/** JSON, Markdown or SARIF export of the versioned analysis report (#1583). */
+export declare function exportAnalysisReport(
+  result: InvocationResult,
+  format: import('./reportFormats').ReportFormat,
+  metadata?: import('./reportFormats').AnalysisReportMetadata,
+  findings?: Array<Record<string, unknown>>
+): { content: string; filename: string };

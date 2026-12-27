@@ -15,6 +15,23 @@
 //! 2. **Reentrancy guard**: A `ReentrancyLock` flag prevents nested flash
 //!    loans from the same vault during a callback.
 //!
+//! ## Risk Controls & Invariants
+//!
+//! - **Vault Balance Invariant**: After every `flash_loan` or `borrow`
+//!   call, `post_balance >= pre_balance + fee`. More generally, at any resting
+//!   state: `token.balance(vault) >= TotalDeposited + AccumulatedFees`.
+//! - **Fee Accounting Invariant**: `AccumulatedFees` increases by the exact
+//!   non-exempt `fee` on every successful loan and resets to `0` on
+//!   `collect_fees` / `collect_fees_to`, never dipping into `TotalDeposited`.
+//! - **Reentrancy Protection**: `ReentrancyLock` is set to `true` before any
+//!   external token transfer or receiver callback and blocks nested
+//!   `flash_loan`, `borrow`, `deposit`, `withdraw`, `set_flash_fee_bps`,
+//!   `collect_fees_to`, `set_fee_exempt`, `set_paused`, and `emergency_pause`.
+//! - **Loan Limits & Pause Controls**: Loans exceeding `pre_balance` fail
+//!   with `InsufficientVaultBalance` (and empty vaults reject any positive
+//!   loan); `BorrowPaused` and `EmergencyGuard` (`PauseType::BORROW`) halt
+//!   borrowing without blocking admin withdrawals.
+//!
 //! ## Flow
 //!
 //! ```text

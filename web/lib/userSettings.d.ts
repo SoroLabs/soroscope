@@ -1,4 +1,6 @@
 export declare const SETTINGS_STORAGE_KEY: string;
+/** Current schema version of the stored `{ version, data }` payload. */
+export declare const SETTINGS_SCHEMA_VERSION: number;
 export declare const MIN_TIMEOUT_MS: number;
 export declare const MAX_TIMEOUT_MS: number;
 
@@ -29,6 +31,8 @@ export declare function validateSettings(raw: Partial<UserSettings>): {
 };
 
 export declare function normalizeSettings(raw: unknown): UserSettings;
+/** Upgrade a stored payload (legacy flat object, envelope, or junk) to the current schema. */
+export declare function migrateSettings(raw: unknown): UserSettings;
 
 /** A minimal Storage-compatible interface so tests can inject a fake. */
 export interface SettingsStorage {

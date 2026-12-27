@@ -20,6 +20,8 @@ export interface FlatCallNode {
   id: string;
   depth: number;
   parentId: string | null;
+  /** Structural path in the call tree ("0", "0.1", ...), shared with the heatmap. */
+  path: string;
   contractId: string;
   functionName: string;
   gas: number | null;
@@ -41,6 +43,8 @@ export interface CallNodeData {
   args: unknown[];
   returnValue: unknown;
   depth: number;
+  /** Structural path in the call tree ("0", "0.1", ...), shared with the heatmap. */
+  path: string;
   isRoot: boolean;
 }
 

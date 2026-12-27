@@ -478,3 +478,56 @@ mod tests {
         );
     }
 }
+
+use axum::{
+    http::{HeaderValue, Request, StatusCode},
+    middleware::Next,
+    response::Response,
+    routing::{get, post},
+    Router,
+};
+
+pub const API_V1_PREFIX: &str = "/api/v1";
+
+pub fn v1_routes() -> Router<AppState> {
+    Router::new()
+        .route("/simulate", post(simulate_handler))
+        .route("/analyze", post(analyze_handler))
+        .route("/fees", get(fees_handler))
+        .route("/insights", get(insights_handler))
+        .route("/comparison", get(comparison_handler))
+        .route("/gas-golfing/rules", get(gas_golfing_rules_handler))
+}
+
+async fn legacy_alias_deprecation_headers(
+    req: Request<axum::body::Body>,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    let mut res = next.run(req).await;
+    let headers = res.headers_mut();
+    headers.insert("Deprecation", HeaderValue::from_static("true"));
+    headers.insert(
+        "Sunset",
+        HeaderValue::from_static("Wed, 30 Jun 2027 23:59:59 GMT"),
+    );
+    headers.insert(
+        "X-API-Version",
+        HeaderValue::from_static("v1-legacy-alias"),
+    );
+    Ok(res)
+}
+
+pub fn build_router(state: AppState, enable_legacy_aliases: bool) -> Router {
+    let mut router = Router::new()
+        .route("/health", get(health_handler))
+        .nest(API_V1_PREFIX, v1_routes());
+
+    if enable_legacy_aliases {
+        router = router.nest(
+            "/api",
+            v1_routes().layer(axum::middleware::from_fn(legacy_alias_deprecation_headers)),
+        );
+    }
+
+    router.with_state(state)
+}

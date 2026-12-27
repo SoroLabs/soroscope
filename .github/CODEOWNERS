@@ -1,0 +1,5 @@
+* @SoroLabs/maintainers
+/core/ @SoroLabs/core-maintainers
+/web/ @SoroLabs/web-maintainers
+/contracts/ @SoroLabs/contracts-maintainers
+/docs/ @SoroLabs/docs-maintainers

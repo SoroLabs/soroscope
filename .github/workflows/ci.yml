@@ -25,6 +25,7 @@ env:
 #   wasm-build ──┬──> check
 #                ├──> clippy
 #                └──> test
+#   contracts-wasm32 (independent: selected Soroban contracts wasm32 build)
 #   fmt (independent)
 #   fuzz (independent, nightly)
 #   frontend (independent, npm cache)
@@ -67,6 +68,32 @@ jobs:
           name: liquidity-pool-wasm
           path: target/wasm32-unknown-unknown/release/liquidity_pool.wasm
           retention-days: 7
+
+  # --------------------------------------------------------------------------
+  # Job: Build representative Soroban contracts for wasm32 (regression guard)
+  # --------------------------------------------------------------------------
+  contracts-wasm32:
+    name: Contracts WASM32 Build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        contract:
+          - hello_soroban
+          - liquidity_pool
+          - emergency_guard
+          - cross-chain-payload
+          - twap_oracle
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache Rust dependencies
+        uses: swatinem/rust-cache@v2
+      - name: Ensure WASM target is installed
+        run: rustup target add wasm32-unknown-unknown
+      - name: Build ${{ matrix.contract }} for wasm32
+        run: cargo build -p ${{ matrix.contract }} --target wasm32-unknown-unknown --release --locked
 
   # --------------------------------------------------------------------------
   # Job: Security scanning (cargo-audit + npm audit) — issue #1629
