@@ -1,5 +1,37 @@
 /** @type {import('next').NextConfig} */
+const { execSync } = require("child_process");
+const pkg = require("./package.json");
 const isProd = process.env.NODE_ENV === "production";
+
+/**
+ * Build metadata exposed to the client bundle (shown in the diagnostics
+ * footer). CI sets GITHUB_SHA; local builds fall back to git; other build
+ * environments can override with NEXT_PUBLIC_BUILD_COMMIT.
+ */
+function resolveBuildCommit() {
+  if (process.env.NEXT_PUBLIC_BUILD_COMMIT) {
+    return process.env.NEXT_PUBLIC_BUILD_COMMIT;
+  }
+  if (process.env.GITHUB_SHA) {
+    return process.env.GITHUB_SHA.slice(0, 7);
+  }
+  try {
+    return execSync("git rev-parse --short HEAD", {
+      stdio: ["ignore", "pipe", "ignore"],
+    })
+      .toString()
+      .trim();
+  } catch {
+    return "unknown";
+  }
+}
+
+const buildInfoEnv = {
+  NEXT_PUBLIC_APP_VERSION: process.env.NEXT_PUBLIC_APP_VERSION || pkg.version,
+  NEXT_PUBLIC_BUILD_COMMIT: resolveBuildCommit(),
+  NEXT_PUBLIC_BUILD_TIME:
+    process.env.NEXT_PUBLIC_BUILD_TIME || new Date().toISOString(),
+};
 
 /**
  * Content-Security-Policy for the Pages-router dashboard.
@@ -68,6 +100,7 @@ const securityHeaders = [
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  env: buildInfoEnv,
   transpilePackages: ["@creit.tech/stellar-wallets-kit"],
   experimental: {
     optimizePackageImports: [

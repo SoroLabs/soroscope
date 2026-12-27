@@ -6,6 +6,7 @@ import { NetworkProvider } from "../context/NetworkContext";
 import { TelemetryProvider } from "../context/TelemetryContext";
 import { WalletProvider } from "../context/WalletContext";
 import { ErrorBoundary } from "../components/ErrorBoundary";
+import { DiagnosticsFooter } from "../components/DiagnosticsFooter";
 import { GlobalSearchModal } from "../components/GlobalSearchModal";
 import { KeyboardShortcutsModal } from "../components/KeyboardShortcutsModal";
 import { OfflineBanner } from "../components/OfflineBanner";
@@ -106,6 +107,7 @@ export default function App({ Component, pageProps }: AppProps) {
                 <GlobalSearchModal />
                 {/* Mounted app-wide so ? opens the shortcuts cheat sheet on every page. */}
                 <KeyboardShortcutsModal />
+                <DiagnosticsFooter />
                 <ToastHost />
                 {/* Opt-in debug panel (?debug=1 or Ctrl+Shift+D); off when NEXT_PUBLIC_DEBUG_PANEL=off. */}
                 <DebugPanel />
