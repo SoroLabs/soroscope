@@ -77,6 +77,26 @@ The `/ws/jobs/:job_id` WebSocket upgrade and the `/graphql` endpoint are not
 part of the REST description; WebSocket and GraphQL are outside the scope of
 an OpenAPI document and are documented separately.
 
+## Rate limiting
+
+Every endpoint except `/health`, `/healthz` and `/readyz` is rate limited per
+client: by API key when `X-API-Key` holds a recognised key, otherwise by IP.
+Requests over the limit get `429 Too Many Requests` with the usual
+`application/problem+json` body and a `Retry-After` header in seconds.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `RATE_LIMIT_RPS` | `10` | Sustained requests per second; `0` disables limiting |
+| `RATE_LIMIT_BURST` | `20` | Requests a client may send at once |
+| `RATE_LIMIT_TRUSTED_PROXIES` | `0` | Proxies in front of the server that append to `X-Forwarded-For` |
+
+Behind a load balancer, set `RATE_LIMIT_TRUSTED_PROXIES`. With `0` the header
+is ignored and all clients share the load balancer's IP, and so one limit.
+
+Limits are held in memory, so each server instance counts separately.
+Rejections are counted in the `rate_limited_requests_total{endpoint,key_type}`
+metric.
+
 ## Adding a new endpoint
 
 1. Annotate the handler with `#[utoipa::path(...)]`, giving it a `tag`, a

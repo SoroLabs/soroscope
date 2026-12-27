@@ -28,6 +28,7 @@ mod merkle_tree;
 pub mod metrics;
 mod parser;
 pub mod parsed_module;
+mod rate_limit;
 mod routing;
 pub mod rpc_provider;
 mod rpc_throttle;
@@ -278,6 +279,25 @@ struct AppConfig {
     /// remaining work, releases the leader lock, and checkpoints SQLite.
     #[serde(default = "default_shutdown_grace_period_secs")]
     shutdown_grace_period_secs: u64,
+    /// Sustained requests per second allowed per client (default 10).
+    /// `0` disables rate limiting.
+    #[serde(default = "default_rate_limit_rps")]
+    rate_limit_rps: u32,
+    /// Requests a client may burst above the sustained rate (default 20).
+    #[serde(default = "default_rate_limit_burst")]
+    rate_limit_burst: u32,
+    /// Reverse proxies in front of the server that append to
+    /// `X-Forwarded-For` (default 0: the header is ignored).
+    #[serde(default)]
+    rate_limit_trusted_proxies: usize,
+}
+
+fn default_rate_limit_rps() -> u32 {
+    10
+}
+
+fn default_rate_limit_burst() -> u32 {
+    20
 }
 
 fn default_shutdown_grace_period_secs() -> u64 {
@@ -390,6 +410,9 @@ fn load_config() -> Result<AppConfig, ConfigError> {
         .set_default("log_format_json", false)?
         .set_default("allowed_origins", "")?
         .set_default("shutdown_grace_period_secs", 30)?
+        .set_default("rate_limit_rps", 10)?
+        .set_default("rate_limit_burst", 20)?
+        .set_default("rate_limit_trusted_proxies", 0)?
         .build()?;
 
     settings.try_deserialize()
@@ -669,6 +692,22 @@ impl AppConfig {
                 raw.trim(),
                 "must be a port number between 0 and 65535",
             ),
+        });
+
+        // --- Rate limiting ----------------------------------------------
+        checks.push(if self.rate_limit_rps == 0 {
+            ConfigCheck::ok("RATE_LIMIT_RPS", "0 (rate limiting disabled)")
+        } else {
+            ConfigCheck::ok("RATE_LIMIT_RPS", self.rate_limit_rps.to_string())
+        });
+        checks.push(if self.rate_limit_rps > 0 && self.rate_limit_burst == 0 {
+            ConfigCheck::invalid(
+                "RATE_LIMIT_BURST",
+                "0",
+                "must be at least 1; set RATE_LIMIT_RPS=0 to disable rate limiting",
+            )
+        } else {
+            ConfigCheck::ok("RATE_LIMIT_BURST", self.rate_limit_burst.to_string())
         });
 
         // --- Secrets ----------------------------------------------------
@@ -3612,6 +3651,19 @@ async fn main() {
         }
     };
 
+    let rate_limiter = Arc::new(
+        rate_limit::RateLimiter::new(
+            rate_limit::RateLimitConfig {
+                rps: config.rate_limit_rps,
+                burst: config.rate_limit_burst,
+                trusted_proxies: config.rate_limit_trusted_proxies,
+            },
+            auth_state.api_keys.keys().cloned(),
+            &app_metrics.registry,
+        )
+        .expect("Failed to register rate limiter metrics"),
+    );
+
     let protected = Router::new()
         .route("/analyze", post(analyze))
         .route("/analyze/wasm", post(analyze_wasm))
@@ -3664,6 +3716,12 @@ async fn main() {
             get(graphql::graphql_playground).post(graphql::graphql_handler),
         )
         .layer(Extension(graphql_schema))
+        // Covers every route above except the health probes. Sits inside CORS
+        // so preflights are not counted and browsers can read the 429.
+        .layer(middleware::from_fn_with_state(
+            rate_limiter,
+            rate_limit::rate_limit_middleware,
+        ))
         .layer(cors)
         .layer(CompressionLayer::new())
         .layer(TraceLayer::new_for_http())
@@ -3698,7 +3756,9 @@ async fn main() {
         grpc::serve_with_tls_from_env(grpc_addr, grpc_bus, grpc_ready_rx).await;
     });
 
-    axum::serve(listener, app)
+    // Connect info gives the rate limiter the peer address.
+    let service = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
+    axum::serve(listener, service)
         .with_graceful_shutdown(shutdown_signal(shutdown_tx.clone()))
         .await
         .expect("Server failed to start");
@@ -4292,6 +4352,9 @@ mod config_validation_tests {
             log_format_json: false,
             allowed_origins: String::new(),
             shutdown_grace_period_secs: 30,
+            rate_limit_rps: 10,
+            rate_limit_burst: 20,
+            rate_limit_trusted_proxies: 0,
         }
     }
 
@@ -4388,6 +4451,18 @@ mod config_validation_tests {
                 "FEE_COLLECTION_INTERVAL_SECS"
             ]
         );
+    }
+
+    #[test]
+    fn zero_rate_limit_burst_is_reported_unless_limiting_is_disabled() {
+        let mut config = valid_config();
+        config.rate_limit_burst = 0;
+        let found = problems(&config.validate_for_env("development", None));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0, "RATE_LIMIT_BURST");
+
+        config.rate_limit_rps = 0;
+        assert!(problems(&config.validate_for_env("development", None)).is_empty());
     }
 
     #[test]
