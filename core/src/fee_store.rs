@@ -101,6 +101,11 @@ impl FeeStore {
         &self.pool
     }
 
+    /// Readiness check: the database answers a trivial query.
+    pub async fn ping(&self) -> Result<(), sqlx::Error> {
+        sqlx::query("SELECT 1").execute(&self.pool).await.map(|_| ())
+    }
+
     /// Insert or update a ledger fee sample (upsert)
     pub async fn upsert_ledger_sample(
         &self,
