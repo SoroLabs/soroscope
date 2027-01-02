@@ -28,7 +28,7 @@ jobs:
     env:
       BASELINE_UPDATE: ${{ contains(github.event.pull_request.labels.*.name, 'baseline-update') }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
