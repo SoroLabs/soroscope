@@ -163,7 +163,7 @@ jobs:
       - name: Install System Dependencies
         run: sudo apt-get update && sudo apt-get install -y pkg-config libdbus-1-dev libudev-dev binaryen
       - name: Download optimized WASM artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: liquidity-pool-wasm
           path: target/wasm32-unknown-unknown/release
@@ -207,7 +207,7 @@ jobs:
       - name: Install System Dependencies
         run: sudo apt-get update && sudo apt-get install -y pkg-config libdbus-1-dev libudev-dev binaryen
       - name: Download optimized WASM artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: liquidity-pool-wasm
           path: target/wasm32-unknown-unknown/release
@@ -234,7 +234,7 @@ jobs:
       - name: Install System Dependencies
         run: sudo apt-get update && sudo apt-get install -y pkg-config libdbus-1-dev libudev-dev binaryen
       - name: Download optimized WASM artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: liquidity-pool-wasm
           path: target/wasm32-unknown-unknown/release
