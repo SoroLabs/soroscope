@@ -261,7 +261,7 @@ jobs:
           echo "prerelease=${{ needs.validate-tag.outputs.prerelease }}" >> "$GITHUB_OUTPUT"
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: "SoroScope ${{ steps.meta.outputs.tag }}"
